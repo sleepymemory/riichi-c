@@ -21,3 +21,4 @@ data/*.raw
 # third-party runtime library (vendored headers are kept)
 third_party/onnxruntime/lib/
 data/.tables.stamp
+.git-sha1-backup/
