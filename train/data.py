@@ -23,7 +23,13 @@ import numpy as np
 import torch
 from torch.utils.data import IterableDataset, get_worker_info
 
-MORTAL_SRC = os.environ.get("MORTAL_SRC", "/home/process/repo/Mortal/Mortal")
+MORTAL_SRC = os.environ.get("MORTAL_SRC", "")
+
+if not MORTAL_SRC or not os.path.isdir(os.path.join(MORTAL_SRC, "libriichi")):
+    raise SystemExit(
+        "MORTAL_SRC is not set to a Mortal checkout; "
+        "export MORTAL_SRC=/path/to/Mortal (see README)"
+    )
 _LIBRIICHI_DIR = os.path.join(MORTAL_SRC, "target", "release")
 if _LIBRIICHI_DIR not in sys.path:
     sys.path.insert(0, _LIBRIICHI_DIR)

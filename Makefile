@@ -1,4 +1,4 @@
-# mortal-c：libriichi 环境器的 C11 移植
+# riichi-c：Mortal / libriichi 环境器的 C11 移植
 #
 # 关键编译选项：
 #   -ffp-contract=off  禁止 FMA 融合，保证 f32 运算逐位可复现
@@ -12,6 +12,8 @@ LD      := /usr/bin/ld
 CFLAGS  := -std=c11 -O2 -g -fPIC -Wall -Wextra -Wpedantic -Wshadow -Wconversion \
            -Iinclude -Ithird_party/onnxruntime/include -pthread -ffp-contract=off -mfpmath=sse -fno-fast-math
 LDFLAGS := -pthread -lm -l:libz.so.1 -ldl
+
+MORTAL_SRC ?= $(HOME)/repo/Mortal/Mortal
 
 BUILD   := build
 LIB     := $(BUILD)/librp.a
@@ -54,7 +56,7 @@ $(BUILD):
 tables: $(STAMP)
 
 $(STAMP): scripts/prep_tables.py
-	python3 scripts/prep_tables.py
+	python3 scripts/prep_tables.py --src "$(MORTAL_SRC)/libriichi/src/algo/data"
 	@touch $@
 
 $(TBL_RAWS): $(STAMP)

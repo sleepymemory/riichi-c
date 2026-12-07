@@ -1,7 +1,7 @@
 # riichi-c 环境器架构
 
 > 本文描述 C 实现（`riichi-c`）的分层、数据流、状态机语义与设计取舍。
-> 对应 Rust 基线：`/home/process/repo/Mortal/Mortal/libriichi`（commit `0cff2b5`）。
+> 对应 Rust 基线：`$MORTAL_SRC/libriichi`（commit `0cff2b5`）。
 > 进度数字随里程碑更新；截至 2026-12-07 完成 M0–M2a。
 
 ## 1. 目标与边界

@@ -2,8 +2,8 @@
 
 日期：2026-12-07
 环境：RTX 4080 16GB（本机），torch 2.12.1+cu130，batch 512/2000 实测
-参照：`/home/process/repo/Mortal/Mortal/mortal/model.py`、`train.py`、`config.example.toml`
-STS2 参照：`/home/process/AlphaDefect-Public/zh/网络结构_4090机.md`
+参照：`$MORTAL_SRC/mortal/model.py`、`train.py`、`config.example.toml`
+STS2 参照：`AlphaDefect-Public/zh/网络结构_4090机.md`
 
 ---
 

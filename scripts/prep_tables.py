@@ -21,14 +21,17 @@ agari 表原本是 BoomHashMap（9362 个 key，每个 key 对应若干种拆解
 import argparse
 import gzip
 import hashlib
+import os
 import pathlib
 import re
 import struct
 import sys
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
-DEFAULT_SRC = pathlib.Path(
-    "/home/process/repo/Mortal/Mortal/libriichi/src/algo/data"
+_env_src = os.environ.get("MORTAL_SRC", "").strip()
+DEFAULT_SRC = (
+    pathlib.Path(_env_src) / "libriichi" / "src" / "algo" / "data"
+    if _env_src else None
 )
 
 AGARI_ENTRIES = 9362
@@ -47,6 +50,8 @@ def main() -> int:
     ap.add_argument("--out", type=pathlib.Path, default=REPO / "data",
                     help="输出的 data 目录")
     args = ap.parse_args()
+    if args.src is None:
+        ap.error("需要 --src，或先 export MORTAL_SRC=/path/to/Mortal")
 
     args.out.mkdir(parents=True, exist_ok=True)
     for name, (fname, expect) in TABLES.items():

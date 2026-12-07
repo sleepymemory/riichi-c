@@ -25,7 +25,13 @@ if _ROOT not in sys.path:
 
 from train.data import OBS_H  # noqa: E402  (顺便把 target/release 加进 sys.path)
 
-MORTAL_SRC = os.environ.get("MORTAL_SRC", "/home/process/repo/Mortal/Mortal")
+MORTAL_SRC = os.environ.get("MORTAL_SRC", "")
+
+if not MORTAL_SRC or not os.path.isdir(os.path.join(MORTAL_SRC, "libriichi")):
+    raise SystemExit(
+        "MORTAL_SRC is not set to a Mortal checkout; "
+        "export MORTAL_SRC=/path/to/Mortal (see README)"
+    )
 sys.path.insert(0, MORTAL_SRC)
 
 from libriichi.arena import OneVsThree  # noqa: E402

@@ -35,7 +35,13 @@ if _ROOT not in sys.path:
 from train.data import OBS_H, ReplayDataset  # noqa: E402
 from train.model import TransformerQ  # noqa: E402
 
-MORTAL_SRC = os.environ.get("MORTAL_SRC", "/home/process/repo/Mortal/Mortal")
+MORTAL_SRC = os.environ.get("MORTAL_SRC", "")
+
+if not MORTAL_SRC or not os.path.isdir(os.path.join(MORTAL_SRC, "libriichi")):
+    raise SystemExit(
+        "MORTAL_SRC is not set to a Mortal checkout; "
+        "export MORTAL_SRC=/path/to/Mortal (see README)"
+    )
 
 
 def load_teacher(path: str, version: int, device):

@@ -24,7 +24,7 @@
 ## 前置
 
 ```bash
-cd /home/process/dsh_Workspace/projects/game/mortal-c
+cd <riichi-c 仓库根目录>
 make -j8 && make tools           # 需要 build/librp.so
 python3 -m train.rl.bind          # 自检：几秒内应打印 rounds/results
 ```

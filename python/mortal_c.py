@@ -64,7 +64,6 @@ def _default_so():
     cand = [
         os.environ.get("MORTAL_C_SO"),
         os.path.join(here, "..", "build", "librp.so"),
-        "/home/process/dsh_Workspace/projects/game/mortal-c/build/librp.so",
     ]
     for p in cand:
         if p and os.path.exists(p):

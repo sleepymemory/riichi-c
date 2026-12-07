@@ -2,7 +2,7 @@
 
 - 日期：2026-12-07
 - 目标场景：**高性能自对弈**，用 C 替换 Python 侧的对局循环
-- 源码基线：`/home/process/repo/Mortal/Mortal`，commit `0cff2b5`（2025-09-28），AGPL-3.0-or-later
+- 源码基线：`$MORTAL_SRC`，commit `0cff2b5`（2025-09-28），AGPL-3.0-or-later
 - 结论一句话：**可做，建议只迁"环境 + 自对弈调度"（约 9.6k 行），训练仍留在 Python；推理走 ONNX Runtime C API。**
 
 ---
@@ -424,7 +424,7 @@ const char *rp_last_error(void);  /* 线程局部（_Thread_local）缓冲区 */
 
 ## 14. 参考
 
-- 源码：`/home/process/repo/Mortal/Mortal/libriichi/src/`
+- 源码：`$MORTAL_SRC/libriichi/src/`
 - 观测编码：`libriichi/src/state/obs_repr.rs:126`
 - 状态机：`libriichi/src/state/update.rs:14`
 - 牌桌：`libriichi/src/arena/board.rs:131`

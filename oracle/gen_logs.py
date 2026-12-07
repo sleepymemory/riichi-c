@@ -13,7 +13,13 @@ import sys
 
 import numpy as np
 
-MORTAL_SRC = os.environ.get("MORTAL_SRC", "/home/process/repo/Mortal/Mortal")
+MORTAL_SRC = os.environ.get("MORTAL_SRC", "")
+
+if not MORTAL_SRC or not os.path.isdir(os.path.join(MORTAL_SRC, "libriichi")):
+    raise SystemExit(
+        "MORTAL_SRC is not set to a Mortal checkout; "
+        "export MORTAL_SRC=/path/to/Mortal (see README)"
+    )
 sys.path.insert(0, os.path.join(MORTAL_SRC, "target", "release"))
 import libriichi  # noqa: E402
 

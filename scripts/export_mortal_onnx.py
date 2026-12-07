@@ -27,7 +27,7 @@ import torch
 
 
 def add_repo_paths():
-    repo = os.environ.get("MORTAL_REPO", "/home/process/repo/Mortal/Mortal")
+    repo = os.environ.get("MORTAL_REPO") or os.environ.get("MORTAL_SRC", "")
     sys.path.insert(0, os.path.join(repo, "mortal"))
     sys.path.insert(0, repo)
     sys.path.insert(0, os.path.join(repo, "target", "release"))

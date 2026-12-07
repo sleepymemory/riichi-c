@@ -1,24 +1,65 @@
-# build outputs
+# ---- build outputs ----
 build/
 .watchdog/
-__pycache__/
-*.pyc
+*.o
+*.a
+*.so
+*.so.*
+*.exe
 
-# generated data (see scripts/prep_tables.py and oracle/)
+# ---- model weights & checkpoints (never commit) ----
+*.pth
+*.pt
+*.ckpt
+*.onnx
+*.onnx.data
+*.safetensors
+*.gguf
+*.h5
+*.bin
+*.pkl
+*.pickle
+*.npz
+*.npy
+
+# ---- generated data / logs ----
 corpus/
 vectors/
 vectors_*/
 data/*.raw
-
-# model weights / exports / logs: never commit community weights
-*.pth
-*.pt
-*.onnx
-*.bin
-*.log
-*.json.gz
-
-# third-party runtime library (vendored headers are kept)
-third_party/onnxruntime/lib/
 data/.tables.stamp
-.git-sha1-backup/
+*.jsonl
+*.json.gz
+*.gz
+*.log
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.whl
+
+# ---- third-party runtime (vendored headers are kept) ----
+third_party/onnxruntime/lib/
+
+# ---- local env / caches / secrets ----
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+.env
+.env.*
+.netrc
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+.DS_Store
+Thumbs.db
+
+# ---- editor / OS ----
+.idea/
+.vscode/
+*.swp

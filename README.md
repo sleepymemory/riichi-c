@@ -33,7 +33,7 @@ make -j8 && make tools
 make test
 
 # tables are generated, not committed
-export MORTAL_SRC=/path/to/Mortal      # default: /home/process/repo/Mortal/Mortal
+export MORTAL_SRC=/path/to/Mortal      # default: $MORTAL_SRC
 python3 scripts/prep_tables.py --src "$MORTAL_SRC/libriichi/src/algo/data"
 make -j8
 
@@ -126,14 +126,14 @@ bash "$REPO/scripts/rust-build.sh"
 |---|---|
 | Rust | rustup + stable 1.100.1（`~/.cargo`、`~/.rustup`），crates 源走 rsproxy 镜像 |
 | C 编译器 | `/usr/bin/cc` = gcc 9.4.0（**不要用 conda 的 `x86_64-conda-linux-gnu-cc`**，会混入 conda sysroot） |
-| Python | `/home/process/repo/Mortal/miniconda3/bin/python3.13`（带 numpy，能 import 构建出的 `libriichi.so`） |
+| Python | `~/repo/Mortal/miniconda3/bin/python3.13`（带 numpy，能 import 构建出的 `libriichi.so`） |
 | 磁盘 | `/` 余 ~562G |
 
 构建 Rust 基线：
 
 ```bash
 bash scripts/rust-build.sh          # 等价 cargo build --release --lib
-# 产物: /home/process/repo/Mortal/Mortal/target/release/libriichi.{so,rlib}
+# 产物: $MORTAL_SRC/target/release/libriichi.{so,rlib}
 ```
 
 > 注意：`cargo build --release`（不带 `--lib`）会连带编译 `src/bin/{stat,validate_logs}`，
@@ -143,7 +143,7 @@ bash scripts/rust-build.sh          # 等价 cargo build --release --lib
 ## 黄金向量
 
 ```bash
-PY=/home/process/repo/Mortal/miniconda3/bin/python3.13
+PY=~/repo/Mortal/miniconda3/bin/python3.13
 $PY oracle/gen_logs.py     --out corpus/logs --seeds 96          # 96 seed × 4 局
 $PY oracle/dump_vectors.py --logs corpus/logs --out vectors --per-game 64
 for v in 1 2 3; do
