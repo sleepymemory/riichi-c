@@ -1,0 +1,74 @@
+diff --git a/libriichi/src/lib.rs b/libriichi/src/lib.rs
+index 68592c1..7e6a16e 100644
+--- a/libriichi/src/lib.rs
++++ b/libriichi/src/lib.rs
+@@ -92,7 +92,7 @@
+     clippy::useless_let_if_seq
+ )]
+ 
+-mod arena;
++pub mod arena;
+ mod array;
+ mod consts;
+ mod dataset;
+@@ -104,6 +104,7 @@ mod vec_ops;
+ // pub for bins
+ pub mod chi_type;
+ pub mod mjai;
++mod oracle_export; // LOCAL PATCH (mortal-c)
+ pub mod stat;
+ pub mod state;
+ 
+@@ -152,6 +153,7 @@ fn libriichi(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+     state::register_module(py, name, m)?;
+     dataset::register_module(py, name, m)?;
+     arena::register_module(py, name, m)?;
++    oracle_export::register_module(py, m)?; // LOCAL PATCH (mortal-c)
+     stat::register_module(py, name, m)?;
+     mjai::register_module(py, name, m)?;
+ 
+diff --git a/libriichi/src/oracle_export.rs b/libriichi/src/oracle_export.rs
+new file mode 100644
+index 0000000..88bd041
+--- /dev/null
++++ b/libriichi/src/oracle_export.rs
+@@ -0,0 +1,39 @@
++//! LOCAL PATCH (mortal-c): expose the shuffled initial deal for golden vectors.
++//!
++//! This module does not exist upstream. It only reads `Board::init_from_seed`
++//! and returns the 136-tile sequence, so the C port can be checked tile by
++//! tile. It is not used by any other code path.
++use crate::arena::Board;
++use pyo3::prelude::*;
++
++/// Returns the 136-tile shuffled sequence, laid out exactly as
++/// `Board::init_from_seed` consumes it:
++///   [0..52)   haipai (4 players x 13, seat 0 first)
++///   [52..56)  rinshan (drawn from the back, pop)
++///   [56..61)  dora indicators
++///   [61..66)  ura indicators
++///   [66..136) yama, a stack: the first drawn tile is wall[135]
++#[pyfunction]
++pub fn oracle_wall(nonce: u64, key: u64, kyoku: u8, honba: u8) -> Vec<u8> {
++    let mut b = Board::default();
++    b.kyoku = kyoku;
++    b.honba = honba;
++    b.init_from_seed((nonce, key));
++    let mut v = Vec::with_capacity(136);
++    for h in &b.haipai {
++        for t in h {
++            v.push(t.as_u8());
++        }
++    }
++    v.extend(b.rinshan.iter().map(|t| t.as_u8()));
++    v.extend(b.dora_indicators.iter().map(|t| t.as_u8()));
++    v.extend(b.ura_indicators.iter().map(|t| t.as_u8()));
++    v.extend(b.yama.iter().map(|t| t.as_u8()));
++    debug_assert_eq!(v.len(), 136);
++    v
++}
++
++pub(crate) fn register_module(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
++    m.add_function(wrap_pyfunction!(oracle_wall, m)?)?;
++    Ok(())
++}

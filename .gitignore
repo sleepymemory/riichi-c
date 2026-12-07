@@ -1,0 +1,23 @@
+# build outputs
+build/
+.watchdog/
+__pycache__/
+*.pyc
+
+# generated data (see scripts/prep_tables.py and oracle/)
+corpus/
+vectors/
+vectors_*/
+data/*.raw
+
+# model weights / exports / logs: never commit community weights
+*.pth
+*.pt
+*.onnx
+*.bin
+*.log
+*.json.gz
+
+# third-party runtime library (vendored headers are kept)
+third_party/onnxruntime/lib/
+data/.tables.stamp

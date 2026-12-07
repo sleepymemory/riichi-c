@@ -1,0 +1,8 @@
+riichi-c: C11 port of Mortal's libriichi environment
+
+- bit-exact state machine, obs v1-v4, shanten/agari/point/SP
+- self-play arena with mjai gzip logs, ONNX Runtime inference
+- distillation + offline CQL training code (PyTorch)
+- golden-vector, differential and soak test tooling
+
+Derived from Equim-chan/Mortal (AGPL-3.0-or-later).

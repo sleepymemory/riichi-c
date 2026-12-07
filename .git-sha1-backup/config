@@ -1,0 +1,11 @@
+[core]
+	repositoryformatversion = 0
+	filemode = true
+	bare = false
+	logallrefupdates = true
+[user]
+	name = riichi-c
+	email = riichi-c@users.noreply.github.com
+[remote "origin"]
+	url = git@github.com:sleepymemory/riichi-c.git
+	fetch = +refs/heads/*:refs/remotes/origin/*
