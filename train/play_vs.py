@@ -18,6 +18,8 @@ import sys
 import numpy as np
 import torch
 
+torch.set_num_threads(1)
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
 if _ROOT not in sys.path:

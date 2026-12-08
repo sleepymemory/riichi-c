@@ -76,6 +76,7 @@ class Tracker:
         self.hand = [0] * 34
         self.akas = [0, 0, 0]
         self.last_kawa = -1
+        self.kawa_actor = -1
         self.last_tsumo = -1
         self.melds = []  # (kind, base_tile)  kind in chi/pon/kan
 
@@ -84,6 +85,7 @@ class Tracker:
         self.akas = [0, 0, 0]
         self.melds = []
         self.last_kawa = -1
+        self.kawa_actor = -1
         self.last_tsumo = -1
         for p in tehais[self.seat]:
             t = tile_from_str(p)
@@ -122,6 +124,7 @@ class Tracker:
                 self.last_tsumo = -1
             else:
                 self.last_kawa = t if t < 34 else (t - 34) * 9 + 4
+                self.kawa_actor = actor
         elif ty == "reach" and actor == self.seat:
             pass
         elif ty == "chi" and actor == self.seat:
@@ -228,7 +231,7 @@ class OurAgent:
             return {
                 "type": "chi",
                 "actor": s,
-                "target": (s + 3) % 4,
+                "target": self.tr.kawa_actor if self.tr.kawa_actor >= 0 else (s + 3) % 4,
                 "pai": tile_str(self.tr.last_kawa),
                 "consumed": [tile_str(t) for t in cons],
             }
@@ -240,7 +243,7 @@ class OurAgent:
             return {
                 "type": "pon",
                 "actor": s,
-                "target": (s + 3) % 4,
+                "target": self.tr.kawa_actor if self.tr.kawa_actor >= 0 else (s + 3) % 4,
                 "pai": tile_str(pai),
                 "consumed": [tile_str(t) for t in cons],
             }
@@ -249,20 +252,20 @@ class OurAgent:
             pai = self.tr.last_kawa
             if pai >= 0 and pai < 34:
                 # 大明杠候选：手里 >=3 张（含赤）
-                cnt = self.tr.hand[pai] + (1 if pai % 9 == 4 and self.tr.akas[pai // 9] else 0)
+                cnt = self.tr.hand[pai] + (1 if pai < 27 and pai % 9 == 4 and self.tr.akas[pai // 9] else 0)
                 if cnt >= 3:
-                    cons = [pai, pai, akaize(pai)] if (pai % 9 == 4 and self.tr.akas[pai // 9]) else [pai, pai, pai]
+                    cons = [pai, pai, akaize(pai)] if (pai < 27 and pai % 9 == 4 and self.tr.akas[pai // 9]) else [pai, pai, pai]
                     return {
                         "type": "daiminkan",
                         "actor": s,
-                        "target": (s + 3) % 4,
+                        "target": self.tr.kawa_actor if self.tr.kawa_actor >= 0 else (s + 3) % 4,
                         "pai": tile_str(pai),
                         "consumed": [tile_str(t) for t in cons],
                     }
             for k in range(34):
                 if self.tr.hand[k] == 4:
                     ts = [k] * 4
-                    if k % 9 == 4 and self.tr.akas[k // 9]:
+                    if k < 27 and k % 9 == 4 and self.tr.akas[k // 9]:
                         ts[0] = akaize(k)
                     return {
                         "type": "ankan",
@@ -280,7 +283,7 @@ class OurAgent:
                 "type": "hora",
                 "actor": s,
                 "pai": tile_str(self.tr.last_kawa),
-                "target": (s + 3) % 4,
+                "target": self.tr.kawa_actor if self.tr.kawa_actor >= 0 else (s + 3) % 4,
             }
         if idx == 44:
             return {"type": "ryukyoku", "actor": s}
@@ -302,24 +305,41 @@ def main():
     ap.add_argument("--opp", choices=["random", "riichippo"], default="random")
     ap.add_argument("--opp-model", default=None)
     ap.add_argument("--seat", type=int, default=0)
+    ap.add_argument("--seat-cycle", action="store_true", help="每局轮换英雄座位 0,1,2,3")
     ap.add_argument("--game-mode", type=int, default=2)
     args = ap.parse_args()
 
     from riichienv import RiichiEnv
 
     opp = None
+    opp_kind = None
     if args.opp == "riichippo":
         sys.path.insert(0, "/home/process/repo/RiichiEnv-PPO/riichienv-ml/src")
         import torch
+        torch.set_num_threads(1)
         from riichienv_ml.models.actor_critic import ActorCriticNetwork
 
         sd = torch.load(args.opp_model, map_location="cpu", weights_only=True)
+        for k in ("model_state_dict", "state_dict", "model"):
+            if isinstance(sd, dict) and k in sd:
+                sd = sd[k]
+                break
         net = ActorCriticNetwork(in_channels=74, num_actions=82,
                                  conv_channels=192, num_blocks=16,
                                  fc_dim=512, tile_dim=34)
-        missing, unexpected = net.load_state_dict(sd, strict=False)
-        if missing or unexpected:
-            print(f"[opp] missing={len(missing)} unexpected={len(unexpected)}", flush=True)
+        if "actor_head.weight" in sd:
+            opp_kind = "actor"
+        else:
+            opp_kind = "dueling"
+            net.a_head = torch.nn.Linear(512, 82)
+            net.v_head = torch.nn.Linear(512, 1)
+            net.a_head.load_state_dict({k.split(".", 1)[1]: v for k, v in sd.items() if k.startswith("a_head.")})
+            net.v_head.load_state_dict({k.split(".", 1)[1]: v for k, v in sd.items() if k.startswith("v_head.")})
+        # 去掉不属于 ActorCriticNetwork 的 head（例如 CQL 的 v/a/aux_head）
+        own = net.state_dict()
+        filtered = {k: v for k, v in sd.items() if k in own and own[k].shape == v.shape}
+        missing, unexpected = net.load_state_dict(filtered, strict=False)
+        print(f"[opp] kind={opp_kind} loaded={len(filtered)} missing={len(missing)} dropped={len(sd)-len(filtered)}", flush=True)
         net.eval()
         opp = net
 
@@ -327,10 +347,19 @@ def main():
     random.seed(args.seed)
     np.random.seed(args.seed)
     env = RiichiEnv(args.game_mode)
-    agent = OurAgent(args.seat, args.model, args.version)
+    agent = None
     total = []
+    by_seat = {s: [] for s in range(4)}
+    unmatched = mask_bad = 0
     t0 = time.time()
     for gi in range(args.games):
+        seat = gi % 4 if args.seat_cycle else args.seat
+        if agent is None or agent.seat != seat:
+            if agent is not None:
+                unmatched += agent.n_unmatched
+                mask_bad += agent.n_mask_bad
+                agent.close()
+            agent = OurAgent(seat, args.model, args.version)
         obs_map = env.reset()
         log_path = os.path.join(args.out, f"{gi:04d}.jsonl")
         fed = 0
@@ -341,11 +370,14 @@ def main():
                 agent.feed(log[fed])
                 fed += 1
             acts = {}
+            # 英雄座位单独算；三家对手拼成一个 batch 一次前向（省 2/3 的
+            # Python 调度与 kernel 启动开销）。
+            opp_items = []
             for pid, o in obs_map.items():
                 la = o.legal_actions()
                 if not la:
                     continue
-                if pid == args.seat:
+                if pid == seat:
                     idx, q, mask, _ = agent.decide(o)
                     ev = agent.to_event(idx, o)
                     act = make_rh_action(o, ev) if ev else None
@@ -358,14 +390,40 @@ def main():
                         act = next((a for a in la if str(a.action_type).endswith("PASS")), la[0])
                     acts[pid] = act
                 elif opp is not None:
-                    feat = np.frombuffer(o.encode(), dtype=np.float32).reshape(1, 74, 34)
-                    with torch.no_grad():
-                        logits, _ = opp(torch.from_numpy(feat))
-                    m = np.frombuffer(bytes(o.mask()), dtype=np.uint8).astype(bool)
-                    a = int(np.argmax(np.where(m, logits[0].numpy(), -1e9)))
-                    acts[pid] = o.find_action(a)
+                    opp_items.append((pid, o, la))
+            if opp_items and opp is not None:
+                if opp_kind == "random":
+                    for pid, o, la in opp_items:
+                        acts[pid] = random.choice(la)
                 else:
-                    acts[pid] = random.choice(la)
+                    feats = np.stack([
+                        np.frombuffer(o.encode(), dtype=np.float32).reshape(74, 34).copy()
+                        for _, o, _ in opp_items
+                    ])
+                    with torch.no_grad():
+                        x = torch.from_numpy(feats)
+                        if opp_kind == "actor":
+                            logits, _ = opp(x)
+                        else:
+                            h = opp.backbone(x)
+                            if hasattr(opp, "a_head"):
+                                logits = opp.a_head(h)
+                            elif hasattr(opp, "q_head"):
+                                logits = opp.q_head(h)
+                            else:
+                                logits = opp.actor_head(h)
+                    lg = logits.cpu().numpy()
+                    for k, (pid, o, la) in enumerate(opp_items):
+                        m = np.frombuffer(bytes(o.mask()), dtype=np.uint8).astype(bool)
+                        a = int(np.argmax(np.where(m, lg[k], -1e9)))
+                        acts[pid] = o.find_action(a)
+            if opp_kind == "random":
+                for pid, o in obs_map.items():
+                    if pid in acts:
+                        continue
+                    la = o.legal_actions()
+                    if la:
+                        acts[pid] = random.choice(la)
             if not acts:
                 break
             obs_map = env.step(acts)
@@ -375,10 +433,11 @@ def main():
         with open(log_path, "w") as f:
             for e in env.mjai_log:
                 f.write(json.dumps(e, ensure_ascii=False) + "\n")
-        total.append((ranks[args.seat], scores[args.seat]))
+        total.append((ranks[seat], scores[seat]))
+        by_seat[seat].append((ranks[seat], scores[seat]))
         avg_rank = sum(r for r, _ in total) / len(total)
         avg_score = sum(s for _, s in total) / len(total)
-        print(f"[game {gi+1}/{args.games}] rank={ranks[args.seat]} score={scores[args.seat]} "
+        print(f"[game {gi+1}/{args.games}] seat={seat} rank={ranks[seat]} score={scores[seat]} "
               f"elapsed={time.time()-t0:.1f}s avg_rank={avg_rank:.3f} avg_score={avg_score:.1f}",
               flush=True)
     print({"games": len(total), "avg_rank": sum(r for r, _ in total) / len(total),
