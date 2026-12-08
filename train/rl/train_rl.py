@@ -39,9 +39,11 @@ from train.rl.data_rl import ReplayRLDataset, list_logs  # noqa: E402
 from train.tracker import RunLogger  # noqa: E402
 
 
-def make_loader(paths, version, batch, workers, epoch, buffer, limit_games=0):
+def make_loader(paths, version, batch, workers, epoch, buffer, limit_games=0,
+                reward_mode="grp", grp_path=None):
     ds = ReplayRLDataset(paths, version=version, buffer=buffer,
-                         limit_games=limit_games)
+                         limit_games=limit_games, reward_mode=reward_mode,
+                         grp_path=grp_path)
     ds.set_epoch(epoch)
     return DataLoader(
         ds, batch_size=batch, num_workers=workers, pin_memory=True,
@@ -76,6 +78,12 @@ def main() -> int:
     ap.add_argument("--run-dir", default="")
     ap.add_argument("--val-batches", type=int, default=32)
     ap.add_argument("--keep-last", type=int, default=3)
+    ap.add_argument("--reward", choices=["grp", "points"], default="grp",
+                    help="reward 口径：grp=教师同量纲势函数；points=原始点数/1000")
+    ap.add_argument("--grp", default="", help="GRP onnx 路径（默认 build/models/grp.onnx）")
+    ap.add_argument("--td-weight", type=float, default=1.0)
+    ap.add_argument("--anchor-weight", type=float, default=0.0,
+                    help="对初始策略的 q 做 L1 锚定，防止 RL 微调把策略带崩")
     args = ap.parse_args()
 
     if not args.run_name:
@@ -116,6 +124,12 @@ def main() -> int:
         print(f"init from {args.init} @ step {step} cfg={cfg}", flush=True)
     print(f"model params={model.n_params()/1e6:.3f}M", flush=True)
 
+    ref = None
+    if args.anchor_weight > 0:
+        import copy
+        ref = copy.deepcopy(model).eval()
+        ref.requires_grad_(False)
+
     run = RunLogger(args.run_name, {**vars(args), "model": cfg,
                                     "params": model.n_params()},
                     run_dir=args.run_dir or None)
@@ -125,7 +139,8 @@ def main() -> int:
         if not args.val_batches or len(eval_paths) == 0:
             return {}
         vl = make_loader(eval_paths, args.version, args.batch, args.workers,
-                         0, 0, args.val_batches * args.batch)
+                         0, 0, args.val_batches * args.batch,
+                         args.reward, args.grp)
         tot = {"loss": 0.0, "td": 0.0, "cql": 0.0, "aux": 0.0}
         n = 0
         model.eval()
@@ -143,7 +158,12 @@ def main() -> int:
                 td = F.smooth_l1_loss(q_sa, r_, beta=1.0)
                 cql = (torch.logsumexp(qm, dim=1) - q_sa).mean()
                 al = F.cross_entropy(aux.float(), rk)
-                ls = td + args.cql_weight * cql + args.aux_weight * al
+                ls = args.td_weight * td + args.cql_weight * cql + args.aux_weight * al
+                if ref is not None:
+                    with torch.no_grad():
+                        q_ref = ref(o).float()
+                    anchor = F.smooth_l1_loss(q[m], q_ref[m], beta=1.0)
+                    ls = ls + args.anchor_weight * anchor
                 for k, v in (("loss", ls), ("td", td), ("cql", cql), ("aux", al)):
                     tot[k] += float(v)
                 n += 1
@@ -163,7 +183,8 @@ def main() -> int:
     samples = 0
     for epoch in range(args.epochs):
         loader = make_loader(train_paths, args.version, args.batch, args.workers,
-                             epoch, args.buffer, args.train_games or None)
+                             epoch, args.buffer, args.train_games or None,
+                             args.reward, args.grp)
         for batch in loader:
             obs = batch["obs"].to(device, non_blocking=True)
             mask = batch["mask"].to(device, non_blocking=True)
@@ -180,7 +201,12 @@ def main() -> int:
             td = F.smooth_l1_loss(q_sa, reward, beta=1.0)
             cql = (torch.logsumexp(qm, dim=1) - q_sa).mean()
             aux_loss = F.cross_entropy(aux.float(), rank)
-            loss = td + args.cql_weight * cql + args.aux_weight * aux_loss
+            loss = args.td_weight * td + args.cql_weight * cql + args.aux_weight * aux_loss
+            if ref is not None:
+                with torch.no_grad():
+                    q_ref = ref(obs).float()
+                anchor = F.smooth_l1_loss(q[mask], q_ref[mask], beta=1.0)
+                loss = loss + args.anchor_weight * anchor
 
             opt.zero_grad(set_to_none=True)
             loss.backward()

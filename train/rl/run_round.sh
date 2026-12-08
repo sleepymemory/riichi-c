@@ -27,6 +27,11 @@ CONC="${CONC:-128}"
 INIT="${INIT:-build/distill_big5/final.pt}"
 TEACHER="${TEACHER:-build/models/mortal_v3.pth}"
 EVAL_GAMES="${EVAL_GAMES:-200}"
+LR="${LR:-1e-5}"
+TD_W="${TD_W:-0.2}"
+CQL_W="${CQL_W:-0.3}"
+ANCHOR="${ANCHOR:-0.2}"
+REWARD="${REWARD:-grp}"
 RUN_NAME="${RUN_NAME:-rl${ROUND}}"
 LOG_DIR="build/rl_logs/iter${ROUND}"
 OUT_DIR="build/rl_run${ROUND}"
@@ -84,7 +89,11 @@ python3 -m train.rl.train_rl \
     --batch "${BATCH:-256}" \
     --workers 6 \
     --max-steps "$STEPS" \
-    --cql-weight 1.0 \
+    --lr "$LR" \
+    --td-weight "$TD_W" \
+    --cql-weight "$CQL_W" \
+    --anchor-weight "$ANCHOR" \
+    --reward "$REWARD" \
     --save-every 2000 \
     --eval-every 1000 \
     --val-batches 16 \
