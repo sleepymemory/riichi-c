@@ -30,7 +30,8 @@ top of it.
 | mjai JSON round-trip | 703,329 lines, 0 mismatch |
 | self-play vs Rust (same seed) | 200 / 200 games byte-identical |
 | soak test | 100,000 games, 0 failures |
-| distilled student 1v3 vs teacher | avg rank 2.545 vs 2.500 |
+| distilled student (v6) 1v3 vs teacher | avg rank 2.500 (40 g) |
+| heterogeneous table, 200 g/engine | **2.075** (v6) · 2.155 (20240308 best) · 2.205 (v4 student) |
 
 How each number was produced: [docs/VERIFICATION.md](docs/VERIFICATION.md).
 Throughput: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).

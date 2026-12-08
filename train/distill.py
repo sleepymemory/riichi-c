@@ -70,6 +70,13 @@ def teacher_q(brain, dqn, obs, mask):
     return dqn(phi, mask)
 
 
+def ensemble_q(teachers, obs, mask):
+    """多个教师的 q 取平均。teachers: [(brain, dqn), ...]"""
+    if len(teachers) == 1:
+        return teacher_q(teachers[0][0], teachers[0][1], obs, mask)
+    return torch.stack([teacher_q(b, d, obs, mask) for b, d in teachers]).mean(0)
+
+
 def make_loader(paths, version, batch, workers, epoch, buffer, limit_games=None):
     ds = ReplayDataset(paths, version=version, seed=1234, buffer=buffer, limit_games=limit_games)
     ds.set_epoch(epoch)
@@ -85,7 +92,7 @@ def make_loader(paths, version, batch, workers, epoch, buffer, limit_games=None)
 
 
 @torch.no_grad()
-def evaluate(student, brain, dqn, loader, device, max_batches=50):
+def evaluate(student, teachers, loader, device, max_batches=50):
     student.eval()
     agree = 0
     total = 0
@@ -95,7 +102,7 @@ def evaluate(student, brain, dqn, loader, device, max_batches=50):
             break
         obs = batch["obs"].to(device, non_blocking=True)
         mask = batch["mask"].to(device, non_blocking=True)
-        qt = teacher_q(brain, dqn, obs, mask)
+        qt = ensemble_q(teachers, obs, mask)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             qs = student(obs)
         qs = qs.float()
@@ -113,7 +120,7 @@ def evaluate(student, brain, dqn, loader, device, max_batches=50):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--logs", required=True, help="日志目录（*.json.gz）")
-    ap.add_argument("--teacher", required=True, help="教师 .pth")
+    ap.add_argument("--teacher", required=True, help="教师 .pth，逗号分隔可做集成")
     ap.add_argument("--version", type=int, default=3)
     ap.add_argument("--epochs", type=int, default=2)
     ap.add_argument("--batch", type=int, default=128)
@@ -140,6 +147,7 @@ def main() -> int:
     ap.add_argument("--train-games", type=int, default=0, help="只取前 N 局（调试用，0=全部）")
     ap.add_argument("--out", required=True)
     ap.add_argument("--resume", default="")
+    ap.add_argument("--init", default="", help="可选：用已有学生 checkpoint 初始化（跳过 shape 不匹配的层）")
     args = ap.parse_args()
 
     torch.manual_seed(0)
@@ -155,12 +163,22 @@ def main() -> int:
     eval_paths = paths[-args.eval_games:]
     train_paths = paths[:-args.eval_games] if len(paths) > args.eval_games else paths
 
-    brain, dqn, tn, tcfg = load_teacher(args.teacher, args.version, device)
-    print(f"teacher params={tn/1e6:.2f}M config={tcfg}", flush=True)
+    teachers = []
+    for tp in [x for x in args.teacher.split(",") if x]:
+        b, d, tn, tcfg = load_teacher(tp, args.version, device)
+        teachers.append((b, d))
+        print(f"teacher {os.path.basename(tp)} params={tn/1e6:.2f}M config={tcfg}", flush=True)
 
     obs_h = OBS_H[args.version]
     student = TransformerQ(obs_h=obs_h, d=args.d, heads=args.heads, layers=args.layers, ff=args.ff).to(device)
     print(f"student params={student.n_params()/1e6:.3f}M obs_h={obs_h}", flush=True)
+    if args.init:
+        ck = torch.load(args.init, map_location="cpu", weights_only=False)
+        sd = ck.get("model", ck) if isinstance(ck, dict) else ck
+        own = student.state_dict()
+        matched = {k: v for k, v in sd.items() if k in own and own[k].shape == v.shape}
+        student.load_state_dict(matched, strict=False)
+        print(f"init from {args.init}: {len(matched)}/{len(own)} tensors", flush=True)
 
     opt = torch.optim.AdamW(student.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=args.wd)
     step = 0
@@ -192,7 +210,7 @@ def main() -> int:
             rank = batch["rank"].to(device, non_blocking=True)
 
             with torch.no_grad():
-                qt = teacher_q(brain, dqn, obs, mask)
+                qt = ensemble_q(teachers, obs, mask)
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 qs, aux = student(obs, return_aux=True)
 
@@ -227,7 +245,7 @@ def main() -> int:
                 )
 
             if step % args.eval_every == 0:
-                agree, ekl, n = evaluate(student, brain, dqn, eval_loader, device)
+                agree, ekl, n = evaluate(student, teachers, eval_loader, device)
                 print(f"  [eval] step={step} top1_agree={agree:.4f} kl={ekl:.4f} n={n}", flush=True)
                 with open(os.path.join(args.out, "eval.jsonl"), "a") as f:
                     f.write(json.dumps({"step": step, "agree": agree, "kl": ekl}) + "\n")
