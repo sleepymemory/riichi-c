@@ -95,6 +95,22 @@ One RL round:
 bash train/rl/run_round.sh 1 4096 12000
 ```
 
+## Monitoring
+
+A read-only dashboard (GET only, no control endpoints) serves live training state:
+running processes, DAgger generation, distillation curves, 1v3 / heterogeneous-table
+results and the round pipeline.
+
+```bash
+bash scripts/serve_forever.sh      # monitor + reverse tunnel, self-healing
+```
+
+On this machine it is reachable at `http://100.71.179.101:3081` (NUC Tailscale).
+The training container opens `ssh -R 0.0.0.0:3081:127.0.0.1:3081 deploy@192.168.50.108`,
+so the page does not depend on any DSH session: the tunnel reconnects itself after a
+drop. After a container rebuild, run `serve_forever.sh` once (or add it to the
+container entrypoint) to bring the page back.
+
 ## License
 
 AGPL-3.0-or-later, same as upstream. See [LICENSE](LICENSE).

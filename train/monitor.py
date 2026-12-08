@@ -1,0 +1,633 @@
+#!/usr/bin/env python3
+"""只读训练监控台 · http://<host>:3081
+
+设计：暖纸色 + 卡片分栏，桌面/手机自适应。
+安全：只实现 GET，没有任何写入/控制接口；只读取项目目录下的日志与 result.json。
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import re
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+JOB_PATTERNS = [
+    ("distill", r"train[./]distill"),
+    ("dagger-gen", r"train\.rl\.gen"),
+    ("rl-cql", r"train\.rl\.train_rl"),
+    ("1v3-eval", r"train\.play_vs"),
+    ("rh-table", r"rh_table\.py"),
+    ("train-round", r"round_.*\.sh"),
+]
+
+DISTILL_RE = re.compile(
+    r"step=(\d+) loss=([\d.eE+-]+) hub=([\d.eE+-]+) ce=([\d.eE+-]+) "
+    r"kl=([\d.eE+-]+) aux=([\d.eE+-]+) lr=([\d.eE+-]+) (\d+)样本/s"
+)
+EVAL_RE = re.compile(r"\[eval\] step=(\d+) top1_agree=([\d.]+) kl=([\d.]+) n=(\d+)")
+GEN_RE = re.compile(r"chunk=(\d+) games=(\d+) rounds=(\d+) decisions=(\d+) ([\d.]+) 局/s (\d+) 决策/s")
+
+
+def _tail_text(path: str, limit: int = 300_000) -> str:
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            if size > limit:
+                f.seek(size - limit)
+            data = f.read()
+        return data.decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _rel(path: str) -> str:
+    try:
+        return os.path.relpath(path, ROOT)
+    except ValueError:
+        return path
+
+
+def parse_distill(path: str) -> dict:
+    text = _tail_text(path)
+    points, evals = [], []
+    for m in DISTILL_RE.finditer(text):
+        points.append({"step": int(m.group(1)), "loss": float(m.group(2)),
+                       "hub": float(m.group(3)), "ce": float(m.group(4)),
+                       "kl": float(m.group(5)), "aux": float(m.group(6)),
+                       "lr": float(m.group(7)), "sps": int(m.group(8))})
+    for m in EVAL_RE.finditer(text):
+        evals.append({"step": int(m.group(1)), "agree": float(m.group(2)),
+                      "kl": float(m.group(3)), "n": int(m.group(4))})
+    return {"name": _rel(path).replace("build/", "").replace(".log", ""),
+            "points": points[-260:], "evals": evals[-30:],
+            "mtime": os.path.getmtime(path) if os.path.exists(path) else 0}
+
+
+def running_jobs() -> list:
+    uptime = float(open("/proc/uptime").read().split()[0])
+    jobs = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            raw = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ")
+            cmd = raw.decode("utf-8", "replace").strip()
+            if not cmd:
+                continue
+            for label, pat in JOB_PATTERNS:
+                if re.search(pat, cmd):
+                    stat = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+                    start = float(stat[19]) / os.sysconf("SC_CLK_TCK")
+                    jobs.append({"pid": int(pid), "kind": label,
+                                 "elapsed": int(uptime - start), "cmd": cmd[:200]})
+                    break
+        except (OSError, ValueError, IndexError):
+            continue
+    return sorted(jobs, key=lambda j: j["elapsed"], reverse=True)
+
+
+def collect_results() -> list:
+    out = []
+    for path in glob.glob(os.path.join(ROOT, "build", "**", "result.json"), recursive=True):
+        try:
+            d = json.load(open(path))
+            if "avg_rank" not in d:
+                continue
+            kind = "异质牌桌" if "rh_table" in path else "1v3"
+            out.append({
+                "kind": kind,
+                "path": _rel(path),
+                "ts": os.path.getmtime(path),
+                "mtime": time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(path))),
+                "avg_rank": d.get("avg_rank"), "avg_pt": d.get("avg_pt"),
+                "games": d.get("games"), "rankings": d.get("rankings"),
+                "student": os.path.basename(str(d.get("student", ""))),
+                "teacher": os.path.basename(str(d.get("teacher", ""))),
+            })
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+    out.sort(key=lambda r: r["ts"], reverse=True)
+    return out[:40]
+
+
+def collect_runs() -> list:
+    out = []
+    for d in sorted(glob.glob(os.path.join(ROOT, "runs", "*")), key=os.path.getmtime, reverse=True)[:12]:
+        if not os.path.isdir(d):
+            continue
+        metrics = []
+        mpath = os.path.join(d, "metrics.jsonl")
+        if os.path.exists(mpath):
+            for line in _tail_text(mpath, 120_000).splitlines()[-200:]:
+                try:
+                    metrics.append(json.loads(line))
+                except json.JSONDecodeError:
+                    pass
+        out.append({"name": os.path.basename(d),
+                    "mtime": time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(d))),
+                    "metrics": metrics[-120:]})
+    return out
+
+
+def collect_gen_logs() -> list:
+    out = []
+    for path in glob.glob(os.path.join(ROOT, "build", "*", "*.log")):
+        text = _tail_text(path, 80_000)
+        m = list(GEN_RE.finditer(text))
+        if not m:
+            continue
+        last = m[-1]
+        out.append({"name": _rel(path), "chunk": int(last.group(1)),
+                    "games": int(last.group(2)), "games_per_s": float(last.group(5)),
+                    "decisions_per_s": int(last.group(6)),
+                    "mtime": time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(path)))})
+    out.sort(key=lambda r: r["mtime"], reverse=True)
+    return out[:12]
+
+
+def collect_rounds() -> list:
+    out = []
+    for p in glob.glob(os.path.join(ROOT, "build", "rounds", "*", "progress.log")):
+        text = _tail_text(p, 200_000)
+        name = os.path.basename(os.path.dirname(p))
+        stage, done = "开始", False
+        for line in text.splitlines():
+            m = re.search(r"stage=(\S+)", line)
+            if m:
+                stage = m.group(1)
+            if "ALL DONE" in line:
+                done = True
+        gen_dir = os.path.join(ROOT, "build", f"dagger_{name}")
+        gen_files = len(glob.glob(os.path.join(gen_dir, "*", "*.json.gz")))
+        dlog = os.path.join(ROOT, "build", f"distill_{name}.log")
+        dstep = 0
+        if os.path.exists(dlog):
+            mm = list(re.finditer(r"step=(\d+)", _tail_text(dlog, 120_000)))
+            if mm:
+                dstep = int(mm[-1].group(1))
+        out.append({"name": name, "stage": stage, "done": done,
+                    "gen_files": gen_files, "gen_total": 4096,
+                    "distill_step": dstep, "distill_total": 20000,
+                    "lines": text.splitlines()[-10:],
+                    "mtime": time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(p)))})
+    out.sort(key=lambda r: r["name"])
+    return out[:4]
+
+
+def state() -> dict:
+    distill = [d for d in (parse_distill(p) for p in glob.glob(os.path.join(ROOT, "build", "*.log")))
+               if d["points"] or d["evals"]]
+    distill.sort(key=lambda d: d["mtime"], reverse=True)
+    for d in distill:
+        d.pop("mtime", None)
+    load = os.getloadavg()
+    st = os.statvfs(ROOT)
+    return {
+        "now": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "jobs": running_jobs(),
+        "distills": distill[:6],
+        "gen": collect_gen_logs(),
+        "results": collect_results(),
+        "runs": collect_runs(),
+        "rounds": collect_rounds(),
+        "load": [round(x, 2) for x in load],
+        "disk_free_gb": round(st.f_bavail * st.f_frsize / 1e9, 1),
+        "disk_total_gb": round(st.f_blocks * st.f_frsize / 1e9, 1),
+    }
+
+
+INDEX_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f3ecdf">
+<title>riichi-c · 训练监控</title>
+<style>
+  :root{
+    --paper:#f3ecdf; --card:#fbf7ee; --card-2:#f7f0e2;
+    --ink:#2b2621; --ink-2:#5d5345; --mute:#8b7e6b;
+    --line:#e3d6c0; --line-2:#d9c9ae;
+    --orange:#e0703a; --orange-2:#c95d2b; --orange-soft:#f8e2d3;
+    --blue:#7f9aae; --blue-soft:#e4edf3;
+    --green:#6f8f5f; --green-soft:#e6edde;
+    --red:#c25b4e;
+    --shadow:0 1px 0 rgba(90,66,34,.04), 0 16px 36px -26px rgba(90,66,34,.5);
+    --radius:18px;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0;color:var(--ink);
+    font:14px/1.6 "Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    background:
+      radial-gradient(1200px 600px at 85% -10%, #fbf4e6 0%, transparent 60%),
+      radial-gradient(900px 500px at -10% 10%, #f7efe0 0%, transparent 55%),
+      var(--paper);
+    background-attachment:fixed;
+  }
+  a{color:var(--orange-2);text-decoration:none}
+  .wrap{max-width:1280px;margin:0 auto;padding:22px 22px 60px}
+
+  /* ---------- masthead ---------- */
+  .masthead{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap;
+    padding:8px 2px 20px;border-bottom:1px solid var(--line)}
+  .brand{display:flex;align-items:center;gap:12px;min-width:0}
+  .mark{width:38px;height:38px;border-radius:11px;background:var(--ink);display:grid;place-items:center;flex:none}
+  .mark svg{width:22px;height:22px}
+  .wordmark{font-size:20px;font-weight:800;letter-spacing:-.02em;line-height:1}
+  .wordmark small{display:block;margin-top:5px;font-size:10.5px;font-weight:600;letter-spacing:.18em;
+    text-transform:uppercase;color:var(--mute)}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+  .chip{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;
+    background:rgba(255,255,255,.55);border:1px solid var(--line);font-size:12px;color:var(--ink-2);
+    backdrop-filter:blur(4px);white-space:nowrap}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 0 4px var(--green-soft)}
+  .dot.off{background:var(--mute);box-shadow:0 0 0 4px #e9e1d2}
+  .dot.pulse{animation:pulse 2s infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+
+  /* ---------- layout ---------- */
+  .grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px;margin-top:18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    box-shadow:var(--shadow);padding:18px 20px;min-width:0}
+  .span-12{grid-column:span 12}.span-8{grid-column:span 8}.span-6{grid-column:span 6}
+  .span-4{grid-column:span 4}.span-3{grid-column:span 3}
+  .eyebrow{display:flex;align-items:center;gap:8px;margin:0 0 12px;
+    font-size:10.5px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--mute)}
+  .eyebrow::before{content:"";width:9px;height:9px;border-radius:2px;background:var(--orange);flex:none}
+  .eyebrow .count{margin-left:auto;letter-spacing:0;font-weight:600;font-size:11px;color:var(--mute);
+    background:var(--card-2);border:1px solid var(--line);border-radius:999px;padding:1px 8px}
+
+  /* ---------- kpi ---------- */
+  .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+  .kpi{background:linear-gradient(180deg,var(--card) 0%,var(--card-2) 100%);border:1px solid var(--line);
+    border-radius:14px;padding:14px 16px;min-width:0}
+  .kpi .k{font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--mute);font-weight:700}
+  .kpi .v{font-size:30px;font-weight:800;letter-spacing:-.03em;line-height:1.15;margin-top:4px;
+    font-variant-numeric:tabular-nums}
+  .kpi .v small{font-size:13px;font-weight:600;color:var(--mute);letter-spacing:0;margin-left:3px}
+  .kpi .s{font-size:11.5px;color:var(--mute);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .kpi.hot .v{color:var(--orange-2)}
+  .kpi.good .v{color:var(--green)}
+
+  /* ---------- jobs ---------- */
+  .job{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px dashed var(--line)}
+  .job:last-child{border-bottom:0}
+  .job .pill{flex:none;font-size:10.5px;font-weight:700;letter-spacing:.04em;padding:3px 9px;border-radius:7px;
+    background:var(--orange-soft);color:var(--orange-2);white-space:nowrap}
+  .job .cmd{flex:1;min-width:0;font-size:12px;color:var(--ink-2);white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .job .t{flex:none;font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}
+
+  /* ---------- charts ---------- */
+  .chart{margin-top:6px}
+  .chart .row{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:2px}
+  .chart .name{font-size:12px;color:var(--ink-2);font-weight:600}
+  .chart .last{font-size:11.5px;color:var(--mute);font-variant-numeric:tabular-nums}
+  .chart svg{width:100%;height:96px;display:block;overflow:visible}
+  .chart .axis{font-size:9.5px;fill:var(--mute)}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:6px;font-size:11.5px;color:var(--mute)}
+  .legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:middle}
+  .spark{width:100%;height:34px;display:block}
+
+  /* ---------- pipeline ---------- */
+  .pipe{display:flex;flex-direction:column;gap:0}
+  .pipe .step{position:relative;display:flex;align-items:center;gap:10px;padding:9px 12px;
+    border:1px solid var(--line);border-radius:11px;background:var(--card-2);font-size:12.5px}
+  .pipe .step b{font-weight:700}
+  .pipe .step .st{margin-left:auto;font-size:11px;color:var(--mute)}
+  .pipe .step.on{background:#fff8ef;border-color:var(--orange);box-shadow:0 0 0 3px var(--orange-soft)}
+  .pipe .step.ok{background:var(--green-soft);border-color:#cadcc0}
+  .pipe .arrow{height:14px;display:grid;place-items:center;color:var(--line-2);font-size:12px}
+  .progress{height:6px;border-radius:999px;background:#eae0cd;overflow:hidden;margin-top:8px}
+  .progress > i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--orange),#f0a06f)}
+
+  /* ---------- tables ---------- */
+  .tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+  .tbl th{font-size:10px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--mute);
+    text-align:left;padding:6px 8px;border-bottom:1px solid var(--line-2);white-space:nowrap}
+  .tbl td{padding:8px;border-bottom:1px solid var(--line);vertical-align:middle}
+  .tbl tr:last-child td{border-bottom:0}
+  .tbl td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .tbl td.path{max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mute);font-size:11.5px}
+  .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;
+    background:var(--blue-soft);color:#4f6d84;white-space:nowrap}
+  .badge.rank1{background:var(--green-soft);color:#4b6b3c}
+  .badge.rank-bad{background:#f6e3d9;color:#a4593d}
+  .scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 -4px;padding:0 4px}
+
+  /* ---------- logs ---------- */
+  pre.log{margin:0;font:11.5px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink-2);
+    white-space:pre-wrap;word-break:break-all;max-height:190px;overflow:auto;
+    background:var(--card-2);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+
+  .empty{color:var(--mute);font-size:12.5px;padding:14px;border:1px dashed var(--line-2);border-radius:12px;
+    text-align:center;background:rgba(255,255,255,.25)}
+  .row2{display:flex;gap:14px;flex-wrap:wrap;align-items:baseline}
+  .muted{color:var(--mute)}
+  .mt10{margin-top:10px}.mt14{margin-top:14px}
+  .runhead{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:4px}
+  .runhead b{font-size:12.5px}
+  .runhead span{font-size:11px;color:var(--mute)}
+  footer{margin-top:26px;padding-top:14px;border-top:1px solid var(--line);color:var(--mute);
+    font-size:11.5px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+  .err{background:#f8e3dc;border:1px solid #e7b8a8;color:#8f4232;padding:10px 14px;border-radius:12px;margin-top:14px;display:none}
+
+  /* ---------- mobile ---------- */
+  @media (max-width:980px){
+    .span-8,.span-6,.span-4,.span-3{grid-column:span 12}
+    .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  }
+  @media (max-width:600px){
+    .wrap{padding:16px 14px 44px}
+    .masthead{padding-bottom:14px;gap:12px}
+    .wordmark{font-size:17px}
+    .chips{justify-content:flex-start}
+    .chip{font-size:11px;padding:5px 10px}
+    .card{padding:15px 14px;border-radius:15px}
+    .kpi .v{font-size:25px}
+    .kpi{padding:12px}
+    .grid{gap:12px;margin-top:14px}
+    .job .cmd{font-size:11px}
+    .tbl th:nth-child(5),.tbl td:nth-child(5){display:none}
+    .chart svg{height:84px}
+    .scroll{margin:0 -6px;padding:0 6px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="masthead">
+    <div class="brand">
+      <div class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#f6efe2" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 9h8M8 13h5M8 17h7"/>
+        </svg>
+      </div>
+      <div>
+        <div class="wordmark">riichi-c<small>TRAINING MONITOR · 只读</small></div>
+      </div>
+    </div>
+    <div class="chips">
+      <span class="chip"><i class="dot" id="dot"></i><span id="chipJobs">连接中</span></span>
+      <span class="chip" id="chipDisk">磁盘 --</span>
+      <span class="chip" id="chipLoad">负载 --</span>
+      <span class="chip" id="chipTime">--:--:--</span>
+    </div>
+  </header>
+
+  <div class="err" id="err"></div>
+
+  <div class="grid">
+    <section class="card span-12">
+      <div class="eyebrow">总览 <span class="count" id="kpiNow">--</span></div>
+      <div class="kpis">
+        <div class="kpi hot"><div class="k">Running</div><div class="v" id="kRunning">0</div><div class="s" id="kRunningS">训练进程</div></div>
+        <div class="kpi"><div class="k">Round</div><div class="v" id="kRound">--</div><div class="s" id="kRoundS">当前轮次</div></div>
+        <div class="kpi good"><div class="k">Best · 1v3</div><div class="v" id="kBest">--</div><div class="s" id="kBestS">平均名次</div></div>
+        <div class="kpi"><div class="k">Disk free</div><div class="v" id="kDisk">--<small>G</small></div><div class="s" id="kDiskS">项目盘</div></div>
+      </div>
+    </section>
+
+    <section class="card span-6">
+      <div class="eyebrow">正在运行 <span class="count" id="jobsCount">0</span></div>
+      <div id="jobs"></div>
+    </section>
+
+    <section class="card span-6">
+      <div class="eyebrow">后台轮次 · 流水线 <span class="count" id="roundCount">0</span></div>
+      <div id="rounds"></div>
+    </section>
+
+    <section class="card span-8">
+      <div class="eyebrow">蒸馏曲线 <span class="count">loss · 一致率</span></div>
+      <div id="charts"></div>
+    </section>
+
+    <section class="card span-4">
+      <div class="eyebrow">DAgger 生成 <span class="count" id="genCount">0</span></div>
+      <div id="gen"></div>
+    </section>
+
+    <section class="card span-12">
+      <div class="eyebrow">评测结果 <span class="count">avg_rank · avg_pt</span></div>
+      <div class="scroll" id="results"></div>
+    </section>
+
+    <section class="card span-12">
+      <div class="eyebrow">RL 轮次 <span class="count" id="runCount">0</span></div>
+      <div class="scroll" id="runs"></div>
+    </section>
+  </div>
+
+  <footer><span>riichi-c · libriichi C 迁移环境器</span><span>只读监控 · 无任何写入接口 · 5s 自动刷新</span></footer>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt = n => (n>=1000? (n/1000).toFixed(n>=10000?0:1)+'k' : String(n));
+const dur = s => s<60? s+'s' : s<3600? Math.floor(s/60)+'m'+(s%60)+'s' : Math.floor(s/3600)+'h'+Math.floor((s%3600)/60)+'m';
+
+function areaChart(points, key, color, minMax=true){
+  if(!points.length) return '<div class="empty">暂无数据</div>';
+  const W=560,H=96,P=6;
+  const xs=points.map(p=>p.step), ys=points.map(p=>p[key]);
+  const x0=Math.min(...xs), x1=Math.max(...xs)||x0+1;
+  let y0=Math.min(...ys), y1=Math.max(...ys);
+  if(minMax){const pad=(y1-y0||1)*.15; y0-=pad; y1+=pad;}
+  const X=v=>P+(v-x0)/(x1-x0||1)*(W-2*P);
+  const Y=v=>H-P-(v-y0)/(y1-y0||1)*(H-2*P);
+  const line=points.map((p,i)=>(i?'L':'M')+X(p.step).toFixed(1)+' '+Y(p[key]).toFixed(1)).join(' ');
+  const area=line+` L ${X(xs[xs.length-1]).toFixed(1)} ${H-P} L ${X(xs[0]).toFixed(1)} ${H-P} Z`;
+  const last=points[points.length-1];
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img">
+    <defs><linearGradient id="g${key}" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="${color}" stop-opacity=".28"/>
+      <stop offset="1" stop-color="${color}" stop-opacity=".02"/>
+    </linearGradient></defs>
+    <path d="${area}" fill="url(#g${key})"/>
+    <path d="${line}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"
+      vector-effect="non-scaling-stroke"/>
+    <circle cx="${X(last.step).toFixed(1)}" cy="${Y(last[key]).toFixed(1)}" r="3.2" fill="${color}"/>
+  </svg>`;
+}
+
+function render(s){
+  $('#chipJobs').textContent = s.jobs.length ? `${s.jobs.length} 个任务运行中` : '空闲';
+  $('#dot').className = 'dot' + (s.jobs.length ? ' pulse' : ' off');
+  $('#chipDisk').textContent = `磁盘 ${s.disk_free_gb}G / ${s.disk_total_gb}G`;
+  $('#chipLoad').textContent = `负载 ${s.load.join(' / ')}`;
+  $('#chipTime').textContent = s.now.slice(11);
+  $('#kpiNow').textContent = s.now.slice(0,10);
+
+  $('#kRunning').textContent = s.jobs.length;
+  $('#kRunningS').textContent = s.jobs.length ? s.jobs.map(j=>j.kind).filter((v,i,a)=>a.indexOf(v)===i).join(' · ') : '没有任务在跑';
+  const r = (s.rounds[0]||null);
+  $('#kRound').textContent = r ? r.name : '--';
+  $('#kRoundS').textContent = r ? (r.done?'已完成':`${r.stage}`) : '暂无轮次';
+  const evals = s.results.filter(x=>x.kind==='1v3');
+  const best = evals.slice().sort((a,b)=>a.avg_rank-b.avg_rank)[0];
+  $('#kBest').textContent = best ? best.avg_rank.toFixed(3) : '--';
+  $('#kBestS').textContent = best ? `${best.games} 局 · ${best.mtime}` : '平均名次';
+  $('#kDisk').innerHTML = `${s.disk_free_gb}<small>G</small>`;
+  $('#kDiskS').textContent = `共 ${s.disk_total_gb}G`;
+
+  // jobs
+  $('#jobsCount').textContent = s.jobs.length;
+  $('#jobs').innerHTML = s.jobs.length ? s.jobs.map(j=>`
+    <div class="job"><span class="pill">${esc(j.kind)}</span>
+      <span class="cmd" title="${esc(j.cmd)}">${esc(j.cmd)}</span>
+      <span class="t">${dur(j.elapsed)}</span></div>`).join('')
+    : '<div class="empty">当前没有训练进程 · 后台轮次启动后会出现在这里</div>';
+
+  // rounds pipeline
+  $('#roundCount').textContent = s.rounds.length;
+  const stages = [['gen','生成'],['merge','合并'],['distill','蒸馏'],['export','导出'],['1v3','评测'],['rh_table','牌桌']];
+  $('#rounds').innerHTML = s.rounds.length ? s.rounds.map(r=>{
+    const idx = stages.findIndex(x=>x[0]===r.stage);
+    const pct = r.distill_total ? Math.min(100, Math.round(r.distill_step/r.distill_total*100)) : 0;
+    const genPct = Math.min(100, Math.round(r.gen_files/r.gen_total*100));
+    const items = stages.map((st,i)=>`
+      <div class="step ${r.done||(idx>i)?'ok':(idx===i?'on':'')}">
+        <b>${st[1]}</b><span class="st">${i===0?`${r.gen_files}/${r.gen_total} 局`:
+          i===2?`${r.distill_step}/${r.distill_total} 步`:(r.done||idx>i?'完成':'—')}</span></div>
+      ${i<stages.length-1?'<div class="arrow">↓</div>':''}`).join('');
+    const p = (r.stage==='gen'||r.stage==='merge') ? genPct : pct;
+    return `<div class="runhead"><b>轮次 ${esc(r.name)}</b><span>${esc(r.mtime)} · ${r.done?'完成':esc(r.stage)}</span></div>
+      <div class="progress"><i style="width:${p}%"></i></div>
+      <div class="mt10">${items}</div>` + (r.done?'':'');
+  }).join('<hr style="border:0;border-top:1px dashed var(--line);margin:14px 0">')
+    : '<div class="empty">还没有后台轮次</div>';
+
+  // charts
+  $('#charts').innerHTML = s.distills.length ? s.distills.map(d=>{
+    const last = d.points[d.points.length-1] || {};
+    const lastEval = d.evals[d.evals.length-1];
+    return `<div class="chart">
+      <div class="row"><span class="name">${esc(d.name)}</span>
+        <span class="last">${last.step?`step ${fmt(last.step)} · loss ${last.loss.toFixed(3)} · ${fmt(last.sps)}/s`:''}
+        ${lastEval?` · agree ${lastEval.agree.toFixed(4)}`:''}</span></div>
+      ${areaChart(d.points,'loss','#e0703a')}
+    </div>`;
+  }).join('<hr style="border:0;border-top:1px dashed var(--line);margin:12px 0">')
+    : '<div class="empty">暂时没有蒸馏日志</div>';
+
+  // gen
+  $('#genCount').textContent = s.gen.length;
+  $('#gen').innerHTML = s.gen.length ? `<div class="scroll"><table class="tbl">
+    <tr><th>日志</th><th>块</th><th class="num">局数</th><th class="num">局/s</th></tr>` +
+    s.gen.map(g=>`<tr><td class="path" title="${esc(g.name)}">${esc(g.name)}</td>
+      <td class="num">${g.chunk}</td><td class="num">${g.games}</td>
+      <td class="num">${g.games_per_s.toFixed(2)}</td></tr>`).join('')+'</table></div>'
+    : '<div class="empty">暂无生成进度</div>';
+
+  // results
+  $('#results').innerHTML = s.results.length ? `<table class="tbl">
+    <tr><th>类型</th><th>时间</th><th class="num">局数</th><th class="num">avg_rank</th>
+      <th class="num">avg_pt</th><th>模型</th><th>结果</th></tr>` +
+    s.results.map(r=>{
+      const cls = r.avg_rank<=2.1?'rank1':(r.avg_rank>=3?'rank-bad':'');
+      return `<tr><td><span class="badge">${esc(r.kind)}</span></td>
+        <td class="muted">${esc(r.mtime)}</td><td class="num">${r.games??'—'}</td>
+        <td class="num"><span class="badge ${cls}">${r.avg_rank.toFixed(3)}</span></td>
+        <td class="num">${r.avg_pt==null?'—':r.avg_pt.toFixed(2)}</td>
+        <td class="path" title="${esc(r.student)}">${esc(r.student)}</td>
+        <td class="path" title="${esc(r.path)}">${esc(r.path)}</td></tr>`;
+    }).join('')+'</table>' : '<div class="empty">暂无评测结果</div>';
+
+  // runs
+  $('#runCount').textContent = s.runs.length;
+  $('#runs').innerHTML = s.runs.length ? `<table class="tbl">
+    <tr><th>run</th><th>更新</th><th>最新指标</th><th style="width:220px">趋势</th></tr>` +
+    s.runs.map(x=>{
+      const m = x.metrics[x.metrics.length-1]||{};
+      const keys = Object.keys(m).filter(k=>k!=='step').slice(0,5);
+      const metric = keys.map(k=>`${esc(k)} ${typeof m[k]==='number'? m[k].toFixed(3):m[k]}`).join(' · ');
+      const pts = x.metrics.filter(p=>typeof p.loss==='number');
+      return `<tr><td><b>${esc(x.name)}</b></td><td class="muted">${esc(x.mtime)}</td>
+        <td class="muted" style="font-size:12px">${metric||'—'}</td>
+        <td>${pts.length?areaChart(pts,'loss','#7f9aae'):''}</td></tr>`;
+    }).join('')+'</table>' : '<div class="empty">runs/ 为空</div>';
+}
+
+async function tick(){
+  try{
+    const r = await fetch('/api/state',{cache:'no-store'});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    render(await r.json());
+    $('#err').style.display='none';
+  }catch(e){
+    $('#err').style.display='block';
+    $('#err').textContent='连接失败：'+e.message+'（页面会自动重试）';
+    $('#dot').className='dot off';
+  }
+}
+tick(); setInterval(tick,5000);
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden) tick(); });
+</script>
+</body>
+</html>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "riichi-monitor/2.0"
+
+    def _send(self, code: int, body: bytes, ctype: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):  # noqa: N802
+        url = urlparse(self.path)
+        if url.path in ("/", "/index.html"):
+            self._send(200, INDEX_HTML.encode(), "text/html; charset=utf-8")
+        elif url.path == "/api/state":
+            self._send(200, json.dumps(state(), ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        elif url.path == "/api/log":
+            q = parse_qs(url.query)
+            name = (q.get("name") or [""])[0]
+            n = min(int((q.get("n") or ["120"])[0]), 2000)
+            path = os.path.realpath(os.path.join(ROOT, name))
+            if not path.startswith(os.path.realpath(ROOT) + os.sep) or not os.path.isfile(path):
+                self._send(403, b"forbidden", "text/plain")
+                return
+            lines = _tail_text(path, 2_000_000).splitlines()[-n:]
+            self._send(200, "\n".join(lines).encode("utf-8", "replace"), "text/plain; charset=utf-8")
+        else:
+            self._send(404, b"not found", "text/plain")
+
+    def do_POST(self):  # noqa: N802
+        self._send(405, b"read-only monitor", "text/plain")
+
+    def do_PUT(self):  # noqa: N802
+        self._send(405, b"read-only monitor", "text/plain")
+
+    def log_message(self, fmt, *args):
+        pass
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=3081)
+    ap.add_argument("--bind", default="0.0.0.0")
+    a = ap.parse_args()
+    httpd = ThreadingHTTPServer((a.bind, a.port), Handler)
+    print(f"monitor on http://{a.bind}:{a.port}  root={ROOT}", flush=True)
+    httpd.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
