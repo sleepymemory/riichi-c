@@ -260,6 +260,45 @@ def collect_rounds() -> list:
     return out[:4]
 
 
+def collect_bc() -> dict:
+    """天凤 BC 训练：build/bc_train 下的 state/metrics/val。"""
+    d = os.path.join(ROOT, "build", "bc_train")
+    out = {"exists": False}
+    if not os.path.isdir(d):
+        return out
+    try:
+        st_path = os.path.join(d, "state.json")
+        if not os.path.exists(st_path):
+            return out
+        with open(st_path) as f:
+            st = json.load(f)
+        sp = {}
+        if os.path.exists(os.path.join(d, "split.json")):
+            with open(os.path.join(d, "split.json")) as f:
+                sp = json.load(f)
+        pts = []
+        mp = os.path.join(d, "metrics.jsonl")
+        if os.path.exists(mp):
+            for ln in _tail_text(mp, 3_000_000).splitlines()[-600:]:
+                try:
+                    pts.append(json.loads(ln))
+                except json.JSONDecodeError:
+                    pass
+        evs = []
+        vp = os.path.join(d, "val.jsonl")
+        if os.path.exists(vp):
+            for ln in _tail_text(vp, 600_000).splitlines()[-40:]:
+                try:
+                    evs.append(json.loads(ln))
+                except json.JSONDecodeError:
+                    pass
+        out = {"exists": True, "state": st, "split": sp, "points": pts, "evals": evs,
+               "mtime": time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(st_path)))}
+    except (OSError, ValueError):
+        pass
+    return out
+
+
 def state() -> dict:
     distill = [d for d in (parse_distill(p) for p in glob.glob(os.path.join(ROOT, "build", "*.log")))
                if d["points"] or d["evals"]]
@@ -271,6 +310,7 @@ def state() -> dict:
     mem_used, mem_total = mem_info()
     return {
         "now": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "bc": collect_bc(),
         "jobs": running_jobs(),
         "distills": distill[:6],
         "gen": collect_gen_logs(),
@@ -453,6 +493,33 @@ INDEX_HTML = r"""<!doctype html>
     .chart svg{height:84px}
     .scroll{margin:0 -6px;padding:0 6px}
   }
+  /* ---------- BC hero ---------- */
+  .bc-hero{position:relative;overflow:hidden;background:linear-gradient(180deg,#fbf7ee,#f8f0e1);
+    border:1px solid var(--line);border-radius:24px;box-shadow:var(--shadow);
+    padding:22px 22px 18px;margin:18px 0 20px}
+  .bc-hero:before{content:"";position:absolute;left:0;right:0;top:0;height:4px;
+    background:linear-gradient(90deg,var(--orange),#e8a06a 55%,transparent)}
+  .bc-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+  .bc-title{font-size:26px;font-weight:800;letter-spacing:-.02em;margin-top:6px}
+  .bc-live{font-size:11px;font-weight:700;color:var(--orange-2);display:flex;align-items:center;gap:7px;
+    background:var(--orange-soft);border-radius:99px;padding:5px 11px;white-space:nowrap}
+  .bc-progress{height:10px;background:#ece1cd;border-radius:99px;margin:16px 0 8px;overflow:hidden}
+  .bc-progress i{display:block;height:100%;width:0;border-radius:99px;
+    background:linear-gradient(90deg,#c95d2b,#e0703a,#e8a06a);transition:width .6s}
+  .bc-meta{font-size:12px;color:var(--mute);display:flex;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+  .bc-kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+  .bc-kpi{background:#fffdf7;border:1px solid var(--line);border-radius:14px;padding:10px 12px}
+  .bc-kpi .k{font-size:10.5px;letter-spacing:.08em;color:var(--mute);text-transform:uppercase}
+  .bc-kpi .v{font-size:19px;font-weight:800;margin-top:3px;font-variant-numeric:tabular-nums}
+  .bc-kpi .v small{font-size:11px;font-weight:600;color:var(--mute)}
+  .bc-kpi .s{font-size:11px;color:var(--mute)}
+  .bc-kpi.hot .v{color:var(--orange-2)} .bc-kpi.good .v{color:var(--green)}
+  .bc-charts{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}
+  .bc-chart{background:#fffdf7;border:1px solid var(--line);border-radius:14px;padding:10px 12px;min-width:0}
+  .bc-lbl{font-size:11px;color:var(--mute);display:flex;justify-content:space-between;gap:8px}
+  .bc-cycles{margin-top:14px}
+  @media (max-width:900px){.bc-kpis{grid-template-columns:repeat(3,1fr)}
+    .bc-charts{grid-template-columns:1fr}.bc-title{font-size:21px}}
 </style>
 </head>
 <body>
@@ -478,6 +545,24 @@ INDEX_HTML = r"""<!doctype html>
   </header>
 
   <div class="err" id="err"></div>
+
+  <section class="bc-hero" id="bcCard" style="display:none">
+    <div class="bc-head">
+      <div>
+        <div class="eyebrow">天凤 BC · 从零训练 <span class="count" id="bcChip">--</span></div>
+        <div class="bc-title">人类牌谱行为克隆</div>
+      </div>
+      <div class="bc-live"><i class="dot" id="bcDot"></i>LIVE</div>
+    </div>
+    <div class="bc-progress"><i id="bcBar"></i></div>
+    <div class="bc-meta" id="bcMeta">--</div>
+    <div class="bc-kpis" id="bcKpis"></div>
+    <div class="bc-charts">
+      <div class="bc-chart"><div class="bc-lbl"><span>训练 loss</span><span id="bcLossLast"></span></div><div id="bcLoss"></div></div>
+      <div class="bc-chart"><div class="bc-lbl"><span>验证一致率</span><span id="bcAccLast"></span></div><div id="bcAcc"></div></div>
+    </div>
+    <div class="bc-cycles" id="bcCycles"></div>
+  </section>
 
   <div class="grid">
     <section class="card span-12">
@@ -567,6 +652,45 @@ function areaChart(points, key, color, minMax=true){
   </svg>`;
 }
 
+function renderBC(b){
+  const card = $('#bcCard');
+  if(!b || !b.exists){ card.style.display='none'; return; }
+  card.style.display='block';
+  const st = b.state||{}, pts = (b.points||[]).filter(p=>typeof p.loss==='number');
+  const evs = (b.evals||[]).filter(p=>typeof p.val_acc==='number');
+  const games = st.games||0, perGame = 600, total = Math.max(1, games*perGame);
+  const seen = st.samples||0, pct = Math.min(100, seen/total*100);
+  const last = pts[pts.length-1]||{}, lastEv = evs[evs.length-1]||{};
+  const now = Date.now()/1000;
+  const remain = Math.max(0, (st.cycle_start||now) + 7200 - now);
+  const mm = String(Math.floor(remain/60)).padStart(2,'0'), ss = String(Math.floor(remain%60)).padStart(2,'0');
+  const hours = (st.elapsed||0)/3600;
+  $('#bcChip').textContent = `cycle ${st.cycle??0} · step ${fmt(st.step||0)}`;
+  $('#bcBar').style.width = pct.toFixed(2)+'%';
+  $('#bcMeta').innerHTML = `<span>已见样本 ${fmt(seen)} / ${fmt(total)}</span>
+    <span>≈ ${fmt(Math.round(seen/perGame))} 局 / ${fmt(games)}</span>
+    <span>已训练 ${hours.toFixed(1)} h</span>
+    <span>本 cycle 剩余 ${mm}:${ss}</span>`;
+  $('#bcKpis').innerHTML = [
+    ['loss', last.loss?last.loss.toFixed(4):'--', '最近 50 步', 'hot'],
+    ['train acc', last.acc?(last.acc*100).toFixed(2)+'%':'--', '最近 50 步', ''],
+    ['val acc', lastEv.val_acc?(lastEv.val_acc*100).toFixed(2)+'%':'--', `cycle ${lastEv.cycle??'--'} 末`, 'good'],
+    ['吞吐', last.sps?fmt(Math.round(last.sps)):'--', 'samples/s · 单卡', ''],
+    ['进度', pct.toFixed(1)+'%', `${fmt(Math.round(seen/perGame))} 局`, ''],
+    ['epoch', (st.epoch??0)+1, `约 ${(total/Math.max(1,last.sps||6000)/3600).toFixed(1)} h/epoch`, '']
+  ].map(([k,v,s,cls])=>`<div class="bc-kpi ${cls}"><div class="k">${k}</div>
+      <div class="v">${v}</div><div class="s">${s}</div></div>`).join('');
+  $('#bcLoss').innerHTML = pts.length ? areaChart(pts.slice(-240),'loss','#e0703a') : '<div class="empty">等待数据</div>';
+  $('#bcAcc').innerHTML = evs.length ? areaChart(evs.slice(-30),'val_acc','#6f8f5f') : '<div class="empty">第一个 cycle 结束后出点</div>';
+  $('#bcLossLast').textContent = last.loss ? `${last.loss.toFixed(4)} · lr ${(last.lr||0).toExponential(1)}` : '';
+  $('#bcAccLast').textContent = lastEv.val_acc ? `${(lastEv.val_acc*100).toFixed(2)}% · step ${fmt(lastEv.step||0)}` : '';
+  $('#bcCycles').innerHTML = evs.length ? `<table class="tbl">
+    <tr><th>cycle</th><th class="num">step</th><th class="num">样本</th><th class="num">val loss</th><th class="num">val acc</th></tr>` +
+    evs.slice(-6).reverse().map(e=>`<tr><td>${e.cycle??'--'}</td><td class="num">${fmt(e.step||0)}</td>
+      <td class="num">${fmt(e.samples||0)}</td><td class="num">${(e.val_loss||0).toFixed(4)}</td>
+      <td class="num"><span class="badge rank1">${((e.val_acc||0)*100).toFixed(2)}%</span></td></tr>`).join('')+'</table>' : '';
+}
+
 function render(s){
   $('#chipJobs').textContent = s.jobs.length ? `${s.jobs.length} 个任务运行中` : '空闲';
   $('#dot').className = 'dot' + (s.jobs.length ? ' pulse' : ' off');
@@ -588,6 +712,8 @@ function render(s){
   $('#kBestS').textContent = best ? `${best.games} 局 · ${best.mtime}` : '平均名次';
   $('#kDisk').innerHTML = `${s.disk_free_gb}<small>G</small>`;
   $('#kDiskS').textContent = `共 ${s.disk_total_gb}G`;
+
+  renderBC(s.bc);
 
   // jobs
   $('#jobsCount').textContent = s.jobs.length;
