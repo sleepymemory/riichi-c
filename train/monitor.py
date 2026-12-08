@@ -555,7 +555,7 @@ function render(s){
     const items = stages.map((st,i)=>`
       <div class="step ${r.done||(idx>i)?'ok':(idx===i?'on':'')}">
         <b>${st[1]}</b><span class="st">${i===0?`${r.gen_files}/${r.gen_total} 局`:
-          i===1?`${r.merge_files}/${r.merge_total} 个`:
+          i===1?(r.merge_total?`${r.merge_files}/${r.merge_total} 个`:(r.done||idx>1?'完成':'—')):
           i===2?`${r.distill_step}/${r.distill_total} 步`:(r.done||idx>i?'完成':'—')}</span></div>
       ${i<stages.length-1?'<div class="arrow">↓</div>':''}`).join('');
     const p = r.stage==='gen' ? genPct : r.stage==='merge' ? mergePct : pct;
