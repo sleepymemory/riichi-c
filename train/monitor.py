@@ -220,6 +220,9 @@ def collect_rounds() -> list:
         if m:
             per = int(m.group(2))
         distill_total = 20000
+        m = re.search(r" distill=(\d+)", text)
+        if m:
+            distill_total = int(m.group(1))
         m = re.search(r"stage=distill steps=(\d+)", text)
         if m:
             distill_total = int(m.group(1))
