@@ -43,14 +43,18 @@ log "stage=gen done fail=$fail"
 # 2) 合并已有语料 + 新语料
 log "stage=merge -> $MERGED"
 rm -rf "$MERGED" && mkdir -p "$MERGED"
+total=$(find build/dagger3 build/dagger_v4_1 "$GEN_DIR" -maxdepth 2 -name '*.json.gz' 2>/dev/null | wc -l)
+i=0
 for d in build/dagger3 build/dagger_v4_1 "$GEN_DIR"; do
   tag=$(echo "$d" | tr '/' '_')
   for f in "$d"/*.json.gz "$d"/*/*.json.gz; do
     [ -e "$f" ] || continue
     ln -s "$(realpath "$f")" "$MERGED/${tag}_$(basename "$(dirname "$f")")_$(basename "$f")"
+    i=$((i+1))
+    if [ $((i % 500)) -eq 0 ]; then log "stage=merge files=$i/$total"; fi
   done
 done
-n=$(ls "$MERGED" | wc -l); log "stage=merge done files=$n"
+n=$(ls "$MERGED" | wc -l); log "stage=merge done files=$n/$total"
 
 # 3) 蒸馏
 log "stage=distill steps=$DISTILL_STEPS -> $OUT_PT (log: build/distill_${ROUND}.log)"

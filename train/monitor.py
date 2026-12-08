@@ -200,10 +200,14 @@ def collect_rounds() -> list:
         text = _tail_text(p, 200_000)
         name = os.path.basename(os.path.dirname(p))
         stage, done = "开始", False
+        merge_files = merge_total = 0
         for line in text.splitlines():
             m = re.search(r"stage=(\S+)", line)
             if m:
                 stage = m.group(1)
+            mm = re.search(r"stage=merge (?:done )?files=(\d+)/(\d+)", line)
+            if mm:
+                merge_files, merge_total = int(mm.group(1)), int(mm.group(2))
             if "ALL DONE" in line:
                 done = True
         gen_dir = os.path.join(ROOT, "build", f"dagger_{name}")
@@ -216,6 +220,7 @@ def collect_rounds() -> list:
                 dstep = int(mm[-1].group(1))
         out.append({"name": name, "stage": stage, "done": done,
                     "gen_files": gen_files, "gen_total": 4096,
+                    "merge_files": merge_files, "merge_total": merge_total,
                     "distill_step": dstep, "distill_total": 20000,
                     "lines": text.splitlines()[-10:],
                     "mtime": time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(p)))})
@@ -546,12 +551,14 @@ function render(s){
     const idx = stages.findIndex(x=>x[0]===r.stage);
     const pct = r.distill_total ? Math.min(100, Math.round(r.distill_step/r.distill_total*100)) : 0;
     const genPct = Math.min(100, Math.round(r.gen_files/r.gen_total*100));
+    const mergePct = r.merge_total ? Math.min(100, Math.round(r.merge_files/r.merge_total*100)) : 0;
     const items = stages.map((st,i)=>`
       <div class="step ${r.done||(idx>i)?'ok':(idx===i?'on':'')}">
         <b>${st[1]}</b><span class="st">${i===0?`${r.gen_files}/${r.gen_total} 局`:
+          i===1?`${r.merge_files}/${r.merge_total} 个`:
           i===2?`${r.distill_step}/${r.distill_total} 步`:(r.done||idx>i?'完成':'—')}</span></div>
       ${i<stages.length-1?'<div class="arrow">↓</div>':''}`).join('');
-    const p = (r.stage==='gen'||r.stage==='merge') ? genPct : pct;
+    const p = r.stage==='gen' ? genPct : r.stage==='merge' ? mergePct : pct;
     return `<div class="runhead"><b>轮次 ${esc(r.name)}</b><span>${esc(r.mtime)} · ${r.done?'完成':esc(r.stage)}</span></div>
       <div class="progress"><i style="width:${p}%"></i></div>
       <div class="mt10">${items}</div>` + (r.done?'':'');
