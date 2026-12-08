@@ -42,9 +42,10 @@ from mortal.model import Brain, DQN  # noqa: E402
 class OnnxEngine:
     """和 MortalEngine 同接口，但用 ONNX Runtime 推理（CPU）。"""
 
-    def __init__(self, path: str, version: int, name: str):
+    def __init__(self, path: str, version: int, name: str, ablate: str = "none"):
         import onnxruntime as ort
 
+        self.ablate = ablate
         self.engine_type = "mortal"
         self.name = name
         self.version = version
@@ -60,6 +61,12 @@ class OnnxEngine:
     def react_batch(self, obs, masks, invisible_obs):
         x = np.stack(obs, axis=0).astype(np.float32)
         m = np.stack(masks, axis=0).astype(bool)
+        if self.ablate == "hand":
+            x[:, 0:4, :] = 0.0
+        elif self.ablate == "sp":
+            x[:, 889:, :] = 0.0
+        elif self.ablate == "kawa":
+            x[:, 34:838, :] = 0.0
         feeds = {self._in: x}
         if self._mask_in is not None:
             feeds[self._mask_in] = m
@@ -109,6 +116,61 @@ class EnsembleOnnxEngine:
         return actions.tolist(), prob.tolist(), m.tolist(), [True] * len(x)
 
 
+class RandomEngine:
+    """均匀随机合法动作：判定“确实在打牌”的下限对照。"""
+
+    def __init__(self, version: int, name: str = "random", seed: int = 0):
+        self.engine_type = "mortal"
+        self.name = name
+        self.version = version
+        self.is_oracle = False
+        self.enable_quick_eval = False
+        self.enable_rule_based_agari_guard = False
+        self.rng = np.random.default_rng(seed)
+
+    def react_batch(self, obs, masks, invisible_obs):
+        m = np.stack(masks, axis=0).astype(bool)
+        acts = [int(self.rng.choice(np.flatnonzero(row))) for row in m]
+        return acts, m.astype(np.float64).tolist(), m.tolist(), [False] * len(m)
+
+
+class RuleEngine:
+    """简单规则：能和就和、能立就立、否则弃最孤立的牌；鸣牌一律过。"""
+
+    def __init__(self, version: int, name: str = "rule"):
+        self.engine_type = "mortal"
+        self.name = name
+        self.version = version
+        self.is_oracle = False
+        self.enable_quick_eval = False
+        self.enable_rule_based_agari_guard = False
+
+    def react_batch(self, obs, masks, invisible_obs):
+        m = np.stack(masks, axis=0).astype(bool)
+        acts = []
+        for row, o in zip(m, obs):
+            if row[43]:
+                acts.append(43)
+                continue
+            if row[37]:
+                acts.append(37)
+                continue
+            # 手牌计数：行 0..3 是 1..4 张的 one-hot
+            h = o[:4].sum(0)[:34]
+            base = {34: 4, 35: 13, 36: 22}
+            best, best_s = None, 1e9
+            for t in range(37):
+                if not row[t]:
+                    continue
+                b = base.get(t, t)
+                neigh = h[max(0, b - 2): b + 3].sum() - h[b]
+                s = h[b] * 10 + neigh
+                if s < best_s:
+                    best, best_s = t, s
+            acts.append(45 if best is None else best)
+        return acts, m.astype(np.float64).tolist(), m.tolist(), [False] * len(m)
+
+
 def load_teacher_engine(path: str, version: int, device: str):
     sd = torch.load(path, map_location="cpu", weights_only=False)
     cfg = sd["config"]
@@ -137,19 +199,29 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=10000)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--student-first", action="store_true", help="学生当 challenger（默认是）")
+    ap.add_argument("--opponent", choices=["teacher", "random", "rule"], default="teacher")
+    ap.add_argument("--ablate", choices=["none", "hand", "sp", "kawa"], default="none")
     a = ap.parse_args()
     if not a.student and not a.ensemble:
         ap.error("需要 --student 或 --ensemble")
 
     os.makedirs(a.log_dir, exist_ok=True)
-    if a.ensemble:
+    if a.student == "random":
+        student = RandomEngine(a.version, "student_random", seed=a.seed + 7)
+        student_id = "random"
+    elif a.ensemble:
         paths = [p.strip() for p in a.ensemble.split(",") if p.strip()]
         student = EnsembleOnnxEngine(paths, a.version, "student")
         student_id = a.ensemble
     else:
-        student = OnnxEngine(a.student, a.version, "student")
+        student = OnnxEngine(a.student, a.version, "student", a.ablate)
         student_id = a.student
-    teacher = load_teacher_engine(a.teacher, a.version, a.device)
+    if a.opponent == "random":
+        teacher = RandomEngine(a.version, seed=a.seed)
+    elif a.opponent == "rule":
+        teacher = RuleEngine(a.version)
+    else:
+        teacher = load_teacher_engine(a.teacher, a.version, a.device)
 
     seeds = a.games // 4
     env = OneVsThree(disable_progress_bar=False, log_dir=a.log_dir)
