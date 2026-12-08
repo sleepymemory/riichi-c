@@ -107,3 +107,28 @@ cat runs/rl1/metrics.jsonl | tail   # 机器可读
    20k 局的数据 pipeline 需要数小时，收益有限。
 4. **大规模 RL**：100× 以上数据（数十小时生成 + 训练），且仍不保证超过教师；
    只有在换更强算力后才值得。
+
+## 性能优化 backlog（训练 9.44M 之前必须做，2026-12-09 实测）
+
+当前 BC（6.72M / bs256 / 12 workers / v3 obs）实测：
+
+| 项 | 数值 |
+|---|---|
+| 实际训练吞吐 | **~11k samples/s** |
+| 纯 GPU 单步（空卡） | 14.9 ms → **17.2k samples/s** |
+| 纯 GPU 单步（与训练共享卡） | 25.5 ms → 10k samples/s |
+| 数据管线稳态 | **~16k samples/s**（6 和 12 workers 几乎同速 → CPU 饱和） |
+| 单局数据成本 | 13.7 ms：`read_events` 1.7 + 4 家 `update` 4.3 + `encode_obs` 7.7 |
+| 每样本 obs | 127 KB（float32 934×34），11k/s 时 IPC ≈ 1.4 GB/s |
+
+结论：JSON 解析只占数据侧 44%，`encode_obs` 才是数据侧大头；但数据侧和 GPU 侧速度接近，
+实际 11k 是两边叠加，不是单一瓶颈。batch 128→1024 吞吐基本平，加 worker 6→12 也不涨。
+
+优化项（按预期收益排序，9.44M 前一次性加上）：
+
+1. **`torch.compile(mode="reduce-overhead")`**：旧模型族实测 +50%；
+   注意 checkpoint 要剥 `_orig_mod.` 前缀，DataLoader 需要 `drop_last=True`。
+2. **obs 以 bf16 传给 DataLoader**：IPC 1.4 → 0.7 GB/s，GPU 侧再 cast。
+3. **`nn.MultiheadAttention` → `F.scaled_dot_product_attention`**：34 token 的小 attention 用融合 kernel。
+4. **`torch.profiler` 定位 kernel 热点**：确认是 launch 开销还是访存，再决定是否融合线性层。
+5. 目标：9.44M 上 ≥20k samples/s；若达不到，先测 pure GPU 上限再回头调数据侧。
