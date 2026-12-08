@@ -9,8 +9,13 @@ export PYTHONUNBUFFERED=1
 ROUND=${ROUND:-r2}
 INIT_PT=${INIT_PT:-build/distill_v4_dagger1/final.pt}
 TEACHER=${TEACHER:-build/models/model_v4_20240308_best_min.pth}
+# 允许绝对路径；只有相对路径才拼项目根
+case "$TEACHER" in
+  /*) TCH="$TEACHER" ;;
+  *)  TCH="$PWD/$TEACHER" ;;
+esac
 GEN_GAMES=${GEN_GAMES:-4096}
-GEN_PROCS=${GEN_PROCS:-4}
+GEN_PROCS=${GEN_PROCS:-12}
 DISTILL_STEPS=${DISTILL_STEPS:-20000}
 EVAL_GAMES=${EVAL_GAMES:-100}
 OUT_PT=build/distill_${ROUND}
@@ -45,7 +50,7 @@ log "stage=merge -> $MERGED"
 rm -rf "$MERGED" && mkdir -p "$MERGED"
 total=$(find build/dagger3 build/dagger_v4_1 "$GEN_DIR" -maxdepth 2 -name '*.json.gz' 2>/dev/null | wc -l)
 i=0
-for d in build/dagger3 build/dagger_v4_1 "$GEN_DIR"; do
+for d in build/dagger3 build/dagger_v4_1 build/dagger_r2 "$GEN_DIR"; do
   tag=$(echo "$d" | tr '/' '_')
   for f in "$d"/*.json.gz "$d"/*/*.json.gz; do
     [ -e "$f" ] || continue
@@ -73,13 +78,13 @@ python3 -m train.export_onnx --ckpt "$OUT_PT/final.pt" --out "$OUT_ONNX" 2>&1 | 
 # 5) 1v3 评测
 log "stage=1v3 games=$EVAL_GAMES"
 rm -rf "build/vs_${ROUND}"
-python3 -u -m train.play_vs --student "$OUT_ONNX" --teacher "$PWD/$TEACHER" \
+python3 -u -m train.play_vs --student "$OUT_ONNX" --teacher "$TCH" \
     --version 4 --games "$EVAL_GAMES" --log-dir "build/vs_${ROUND}" \
     > "build/vs_${ROUND}.log" 2>&1
 log "stage=1v3 done $(tail -1 "build/vs_${ROUND}.log")"
 
 # 6) 异质牌桌
-log "stage=rh_table games=$GAMES procs=8"
+log "stage=rh_table games=$GEN_GAMES procs=8"
 AGENTS="m:$OUT_ONNX:v4,m:build/models/m20240308_best_min.onnx:v4,m:build/models/m20240308_mortal_min.onnx:v4,r:build/models/riichippo/achieve_ppo_2025_sft_2026t_kld.pth" \
 GAMES=25 OUT="build/rh_table_${ROUND}" bash scripts/run_rh_table.sh > "build/rh_table_${ROUND}.log" 2>&1
 log "stage=rh_table done"

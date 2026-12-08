@@ -239,14 +239,19 @@ def collect_rounds() -> list:
         rh_files = len(glob.glob(os.path.join(ROOT, "build", f"rh_table_{name}", "*", "0*.jsonl")))
         dlog = os.path.join(ROOT, "build", f"distill_{name}.log")
         dstep = 0
+        evals = []
         if os.path.exists(dlog):
-            mm = list(re.finditer(r"step=(\d+)", _tail_text(dlog, 120_000)))
+            dtext = _tail_text(dlog, 200_000)
+            mm = list(re.finditer(r"step=(\d+)", dtext))
             if mm:
                 dstep = int(mm[-1].group(1))
+            for em in EVAL_RE.finditer(dtext):
+                evals.append({"step": int(em.group(1)), "agree": float(em.group(2)),
+                              "kl": float(em.group(3))})
         out.append({"name": name, "stage": stage, "done": done,
                     "gen_files": gen_files, "gen_total": gen_total, "per": per,
                     "merge_files": merge_files, "merge_total": merge_total,
-                    "distill_step": dstep, "distill_total": distill_total,
+                    "distill_step": dstep, "distill_total": distill_total, "evals": evals[-40:],
                     "eval_files": eval_files, "eval_total": eval_total,
                     "rh_files": rh_files, "rh_total": rh_total,
                     "lines": text.splitlines()[-10:],
@@ -390,6 +395,12 @@ INDEX_HTML = r"""<!doctype html>
   .progress > i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--orange),#f0a06f)}
   .pipe .step .mini{flex:0 0 72px;height:4px;border-radius:999px;background:#eae0cd;overflow:hidden}
   .pipe .step .mini i{display:block;height:100%;background:linear-gradient(90deg,var(--orange),#f0a06f)}
+  .evalbar{display:flex;align-items:center;gap:10px;margin-top:8px;padding:6px 10px;
+    border:1px dashed var(--line-2);border-radius:9px;background:#faf5ea}
+  .evalbar .etxt{font-size:11px;color:var(--ink-2);line-height:1.5;white-space:nowrap}
+  .evalbar .etxt b{color:var(--green);font-weight:700}
+  .evalbar .etxt i{font-style:normal;color:var(--mute);font-size:10px}
+  .evalbar .espark{flex:1;height:34px;min-width:60px;display:block}
 
   /* ---------- tables ---------- */
   .tbl{width:100%;border-collapse:collapse;font-size:12.5px}
@@ -519,6 +530,19 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;
 const fmt = n => (n>=1000? (n/1000).toFixed(n>=10000?0:1)+'k' : String(n));
 const dur = s => s<60? s+'s' : s<3600? Math.floor(s/60)+'m'+(s%60)+'s' : Math.floor(s/3600)+'h'+Math.floor((s%3600)/60)+'m';
 
+function evalSpark(ev){
+  if(!ev || ev.length<2) return '';
+  const W=560,H=26,P=3;
+  const a=ev.map(x=>x.agree);
+  let y0=Math.min(...a), y1=Math.max(...a); const pad=(y1-y0||0.001)*.25; y0-=pad; y1+=pad;
+  const X=i=>P+i/(ev.length-1)*(W-2*P);
+  const Y=v=>H-P-(v-y0)/(y1-y0||1)*(H-2*P);
+  const line=a.map((v,i)=>(i?'L':'M')+X(i).toFixed(1)+' '+Y(v).toFixed(1)).join(' ');
+  const dots=ev.map((e,i)=>`<circle cx="${X(i).toFixed(1)}" cy="${Y(e.agree).toFixed(1)}" r="1.5" fill="#6f8f5f"/>`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="espark" role="img">
+    <path d="${line}" fill="none" stroke="#6f8f5f" stroke-width="1.6"/>${dots}</svg>`;
+}
+
 function areaChart(points, key, color, minMax=true){
   if(!points.length) return '<div class="empty">暂无数据</div>';
   const W=560,H=96,P=6;
@@ -587,7 +611,7 @@ function render(s){
     const pcts = [genPct, mergePct, pct, 0, evalPct, rhPct];
     const texts = [
       `${Math.min(games, r.gen_total)}/${r.gen_total} 局`,
-      r.merge_total ? `${r.merge_files}/${r.merge_total} 个` : ((r.done||idx>1)?'完成':'—'),
+      r.merge_total ? (r.merge_files >= r.merge_total ? `${r.merge_files} 个` : `${r.merge_files}/${r.merge_total} 个`) : ((r.done||idx>1)?'完成':'—'),
       `${r.distill_step}/${r.distill_total} 步`,
       (r.done||idx>3)?'完成':'—',
       `${r.eval_files}/${r.eval_total} 局`,
@@ -600,9 +624,13 @@ function render(s){
         <span class="st">${texts[i]}</span></div>
       ${i<stages.length-1?'<div class="arrow">↓</div>':''}`).join('');
     const p = r.done ? 100 : (pcts[idx] || 0);
+    const lastEv = (r.evals && r.evals.length) ? r.evals[r.evals.length-1] : null;
+    const evb = (r.evals && r.evals.length>1) ? `<div class="evalbar">
+        <span class="etxt">agree <b>${(lastEv.agree*100).toFixed(1)}%</b> · KL ${lastEv.kl.toFixed(3)}<br><i>${r.evals.length} 个评估点 · step ${fmt(r.evals[0].step)}→${fmt(lastEv.step)}</i></span>
+        ${evalSpark(r.evals)}</div>` : '';
     return `<div class="runhead"><b>轮次 ${esc(r.name)}</b><span>${esc(r.mtime)} · ${r.done?'完成':esc(r.stage)}</span></div>
       <div class="progress"><i style="width:${p}%"></i></div>
-      <div class="mt10">${items}</div>` + (r.done?'':'');
+      <div class="mt10">${items}</div>${evb}` + (r.done?'':'');
   }).join('<hr style="border:0;border-top:1px dashed var(--line);margin:14px 0">')
     : '<div class="empty">还没有后台轮次</div>';
 
