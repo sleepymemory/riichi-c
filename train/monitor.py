@@ -212,6 +212,27 @@ def collect_rounds() -> list:
                 done = True
         gen_dir = os.path.join(ROOT, "build", f"dagger_{name}")
         gen_files = len(glob.glob(os.path.join(gen_dir, "*", "*.json.gz")))
+        gen_total, per = 4096, 0
+        m = re.search(r" gen=(\d+) ", text)
+        if m:
+            gen_total = int(m.group(1))
+        m = re.search(r"stage=gen procs=(\d+) per=(\d+)", text)
+        if m:
+            per = int(m.group(2))
+        distill_total = 20000
+        m = re.search(r"stage=distill steps=(\d+)", text)
+        if m:
+            distill_total = int(m.group(1))
+        eval_total = 0
+        m = re.search(r"stage=1v3 games=(\d+)", text)
+        if m:
+            eval_total = int(m.group(1))
+        eval_files = len(glob.glob(os.path.join(ROOT, "build", f"vs_{name}", "*.json.gz")))
+        rh_total = 200
+        m = re.search(r"stage=rh_table games=(\d+) procs=(\d+)", text)
+        if m:
+            rh_total = int(m.group(1)) * int(m.group(2))
+        rh_files = len(glob.glob(os.path.join(ROOT, "build", f"rh_table_{name}", "*", "0*.jsonl")))
         dlog = os.path.join(ROOT, "build", f"distill_{name}.log")
         dstep = 0
         if os.path.exists(dlog):
@@ -219,9 +240,11 @@ def collect_rounds() -> list:
             if mm:
                 dstep = int(mm[-1].group(1))
         out.append({"name": name, "stage": stage, "done": done,
-                    "gen_files": gen_files, "gen_total": 4096,
+                    "gen_files": gen_files, "gen_total": gen_total, "per": per,
                     "merge_files": merge_files, "merge_total": merge_total,
-                    "distill_step": dstep, "distill_total": 20000,
+                    "distill_step": dstep, "distill_total": distill_total,
+                    "eval_files": eval_files, "eval_total": eval_total,
+                    "rh_files": rh_files, "rh_total": rh_total,
                     "lines": text.splitlines()[-10:],
                     "mtime": time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(p)))})
     out.sort(key=lambda r: r["name"])
@@ -361,6 +384,8 @@ INDEX_HTML = r"""<!doctype html>
   .pipe .arrow{height:14px;display:grid;place-items:center;color:var(--line-2);font-size:12px}
   .progress{height:6px;border-radius:999px;background:#eae0cd;overflow:hidden;margin-top:8px}
   .progress > i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--orange),#f0a06f)}
+  .pipe .step .mini{flex:0 0 72px;height:4px;border-radius:999px;background:#eae0cd;overflow:hidden}
+  .pipe .step .mini i{display:block;height:100%;background:linear-gradient(90deg,var(--orange),#f0a06f)}
 
   /* ---------- tables ---------- */
   .tbl{width:100%;border-collapse:collapse;font-size:12.5px}
@@ -550,15 +575,27 @@ function render(s){
   $('#rounds').innerHTML = s.rounds.length ? s.rounds.map(r=>{
     const idx = stages.findIndex(x=>x[0]===r.stage);
     const pct = r.distill_total ? Math.min(100, Math.round(r.distill_step/r.distill_total*100)) : 0;
-    const genPct = Math.min(100, Math.round(r.gen_files/r.gen_total*100));
+    const games = r.gen_files * 128;
+    const genPct = r.gen_total ? Math.min(100, Math.round(games/r.gen_total*100)) : 0;
     const mergePct = r.merge_total ? Math.min(100, Math.round(r.merge_files/r.merge_total*100)) : 0;
+    const evalPct = r.eval_total ? Math.min(100, Math.round(r.eval_files/r.eval_total*100)) : 0;
+    const rhPct = r.rh_total ? Math.min(100, Math.round(r.rh_files/r.rh_total*100)) : 0;
+    const pcts = [genPct, mergePct, pct, 0, evalPct, rhPct];
+    const texts = [
+      `${Math.min(games, r.gen_total)}/${r.gen_total} 局`,
+      r.merge_total ? `${r.merge_files}/${r.merge_total} 个` : ((r.done||idx>1)?'完成':'—'),
+      `${r.distill_step}/${r.distill_total} 步`,
+      (r.done||idx>3)?'完成':'—',
+      `${r.eval_files}/${r.eval_total} 局`,
+      `${r.rh_files}/${r.rh_total} 局`,
+    ];
     const items = stages.map((st,i)=>`
       <div class="step ${r.done||(idx>i)?'ok':(idx===i?'on':'')}">
-        <b>${st[1]}</b><span class="st">${i===0?`${r.gen_files}/${r.gen_total} 局`:
-          i===1?(r.merge_total?`${r.merge_files}/${r.merge_total} 个`:(r.done||idx>1?'完成':'—')):
-          i===2?`${r.distill_step}/${r.distill_total} 步`:(r.done||idx>i?'完成':'—')}</span></div>
+        <b>${st[1]}</b>
+        <div class="mini"><i style="width:${(r.done||idx>i)?100:pcts[i]}%"></i></div>
+        <span class="st">${texts[i]}</span></div>
       ${i<stages.length-1?'<div class="arrow">↓</div>':''}`).join('');
-    const p = r.stage==='gen' ? genPct : r.stage==='merge' ? mergePct : pct;
+    const p = r.done ? 100 : (pcts[idx] || 0);
     return `<div class="runhead"><b>轮次 ${esc(r.name)}</b><span>${esc(r.mtime)} · ${r.done?'完成':esc(r.stage)}</span></div>
       <div class="progress"><i style="width:${p}%"></i></div>
       <div class="mt10">${items}</div>` + (r.done?'':'');
@@ -569,10 +606,14 @@ function render(s){
   $('#charts').innerHTML = s.distills.length ? s.distills.map(d=>{
     const last = d.points[d.points.length-1] || {};
     const lastEval = d.evals[d.evals.length-1];
+    const rr = s.rounds.find(x=>('distill_'+x.name)===d.name);
+    const tot = rr ? rr.distill_total : 0;
+    const dp = tot && last.step ? Math.min(100, Math.round(last.step/tot*100)) : 0;
     return `<div class="chart">
       <div class="row"><span class="name">${esc(d.name)}</span>
-        <span class="last">${last.step?`step ${fmt(last.step)} · loss ${last.loss.toFixed(3)} · ${fmt(last.sps)}/s`:''}
+        <span class="last">${last.step?`step ${fmt(last.step)}${tot?` / ${fmt(tot)}`:''} · loss ${last.loss.toFixed(3)} · ${fmt(last.sps)}/s`:''}
         ${lastEval?` · agree ${lastEval.agree.toFixed(4)}`:''}</span></div>
+      ${tot?`<div class="progress" style="margin:4px 0 10px"><i style="width:${dp}%"></i></div>`:''}
       ${areaChart(d.points,'loss','#e0703a')}
     </div>`;
   }).join('<hr style="border:0;border-top:1px dashed var(--line);margin:12px 0">')
