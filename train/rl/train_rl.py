@@ -20,6 +20,8 @@ import argparse
 import json
 import math
 import os
+import pathlib
+import shutil
 import sys
 import time
 
@@ -34,6 +36,7 @@ if _ROOT not in sys.path:
 
 from train.model import TransformerQ  # noqa: E402
 from train.rl.data_rl import ReplayRLDataset, list_logs  # noqa: E402
+from train.tracker import RunLogger  # noqa: E402
 
 
 def make_loader(paths, version, batch, workers, epoch, buffer, limit_games=0):
@@ -69,7 +72,14 @@ def main() -> int:
     ap.add_argument("--log-every", type=int, default=20)
     ap.add_argument("--train-games", type=int, default=0)
     ap.add_argument("--smoke", action="store_true", help="只跑 20 步，检查链路")
+    ap.add_argument("--run-name", default="")
+    ap.add_argument("--run-dir", default="")
+    ap.add_argument("--val-batches", type=int, default=32)
+    ap.add_argument("--keep-last", type=int, default=3)
     args = ap.parse_args()
+
+    if not args.run_name:
+        args.run_name = "rl_" + time.strftime("%Y%m%d_%H%M%S")
 
     if args.smoke:
         args.max_steps = min(args.max_steps, 20)
@@ -98,6 +108,40 @@ def main() -> int:
         step = int(ck.get("step", 0))
         print(f"init from {args.init} @ step {step} cfg={cfg}", flush=True)
     print(f"model params={model.n_params()/1e6:.3f}M", flush=True)
+
+    run = RunLogger(args.run_name, {**vars(args), "model": cfg,
+                                    "params": model.n_params()},
+                    run_dir=args.run_dir or None)
+
+    def validate() -> dict:
+        """固定留出集上的离线指标（不是强度，只用来观察是否发散）。"""
+        if not args.val_batches or len(eval_paths) == 0:
+            return {}
+        vl = make_loader(eval_paths, args.version, args.batch, args.workers,
+                         0, 0, args.val_batches * args.batch)
+        tot = {"loss": 0.0, "td": 0.0, "cql": 0.0, "aux": 0.0}
+        n = 0
+        model.eval()
+        with torch.no_grad():
+            for vb in vl:
+                o = vb["obs"].to(device); m = vb["mask"].to(device)
+                a_ = vb["action"].to(device); r_ = vb["reward"].to(device)
+                rk = vb["rank"].to(device)
+                r_ = r_.clamp(-args.reward_clip, args.reward_clip)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    q, aux = model(o, return_aux=True)
+                q = q.float()
+                qm = q.masked_fill(~m, -1e9)
+                q_sa = q.gather(1, a_[:, None]).squeeze(1)
+                td = F.smooth_l1_loss(q_sa, r_, beta=1.0)
+                cql = (torch.logsumexp(qm, dim=1) - q_sa).mean()
+                al = F.cross_entropy(aux.float(), rk)
+                ls = td + args.cql_weight * cql + args.aux_weight * al
+                for k, v in (("loss", ls), ("td", td), ("cql", cql), ("aux", al)):
+                    tot[k] += float(v)
+                n += 1
+        model.train()
+        return {k: v / max(1, n) for k, v in tot.items()}
 
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr,
                             betas=(0.9, 0.95), weight_decay=args.wd)
@@ -142,15 +186,34 @@ def main() -> int:
 
             if step % args.log_every == 0:
                 el = time.time() - t0
+                sps = samples / max(el, 1e-9)
                 print(f"ep{epoch} step={step} loss={loss.item():.4f} "
                       f"td={td.item():.3f} cql={cql.item():.3f} "
-                      f"aux={aux_loss.item():.3f} lr={lr_at(step):.1e} "
-                      f"{samples/el:.0f}样本/s", flush=True)
+                      f"aux={aux_loss.item():.3f} lr={lr_at(step - base_step):.1e} "
+                      f"{sps:.0f}样本/s", flush=True)
+                run.log(step, loss=loss.item(), td=td.item(), cql=cql.item(),
+                        aux=aux_loss.item(), lr=lr_at(step - base_step), sps=sps)
+
+            if args.val_batches and (step - base_step) % args.eval_every == 0 and step > base_step:
+                v = validate()
+                if v:
+                    print(f"[val] step={step} " + " ".join(f"{k}={x:.3f}" for k, x in v.items()),
+                          flush=True)
+                    run.log(step, event="val", **v)
 
             if (step - base_step) % args.save_every == 0 and step > base_step:
-                torch.save({"model": model.state_dict(), "step": step,
-                            "version": args.version, "config": cfg},
-                           os.path.join(args.out, "last.pt"))
+                ck = {"model": model.state_dict(), "step": step,
+                      "version": args.version, "config": cfg}
+                dst = os.path.join(args.out, f"step-{step:08d}.pt")
+                torch.save(ck, dst)
+                shutil.copyfile(dst, os.path.join(args.out, "last.pt"))
+                el2 = time.time() - t0
+                run.save(step, dst, loss=loss.item(), td=td.item(), cql=cql.item(),
+                         aux=aux_loss.item(), lr=lr_at(step - base_step),
+                         sps=samples / max(el2, 1e-9))
+                olds = sorted(pathlib.Path(args.out).glob("step-*.pt"))
+                for old in olds[:-args.keep_last]:
+                    old.unlink()
             if step - base_step >= args.max_steps:
                 break
         if step - base_step >= args.max_steps:
@@ -163,6 +226,7 @@ def main() -> int:
                 "version": args.version, "config": cfg},
                os.path.join(args.out, "final.pt"))
     print(f"done, final.pt @ step {step}, {samples/ (time.time()-t0):.0f}样本/s", flush=True)
+    run.finish(note=f"init={args.init} games={args.logs}")
     return 0
 
 

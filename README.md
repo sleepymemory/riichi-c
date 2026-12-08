@@ -77,6 +77,7 @@ third_party/      ONNX Runtime headers
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | state machine, observation, self-play, scaling |
 | [docs/MODEL-ANALYSIS.md](docs/MODEL-ANALYSIS.md) | Mortal's model, small-transformer sizing |
 | [docs/RL-IMPLEMENTATION.md](docs/RL-IMPLEMENTATION.md) | CQL / self-play training design |
+| [docs/TRAINING-PLAN.md](docs/TRAINING-PLAN.md) | save interval, batch, monitoring, tuning ladder |
 | [train/README.md](train/README.md) | distillation & DAgger results, commands |
 
 ## Training (experimental)

@@ -63,3 +63,6 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# training run dirs (checkpoints, logs)
+runs/

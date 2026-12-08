@@ -1,0 +1,92 @@
+# 训练计划（RL 微调）
+
+> 基线：`student_v4.onnx`，1v3 对 v3 教师 **avg_rank 2.545**（200 局，SE≈0.08），教师自对弈 2.500。
+> 目标：先到 **2.40–2.45**（与教师统计上打平），再靠自对弈继续压到 2.3x。
+
+## 1. 一轮训练的定义
+
+`bash train/rl/run_round.sh <round> [games] [steps]` 四个阶段：
+
+| 阶段 | 内容 | 默认参数 | 耗时（RTX 4080） |
+|---|---|---|---|
+| 1 生成 | 当前模型自对弈 | 4096 局 / 128 并发 / T=1.0 | 12–15 min |
+| 2 训练 | 离线 CQL | 12k 步 / batch 256 | 35–45 min |
+| 3 导出 | ONNX | — | <1 min |
+| 4 评测 | 1v3 200 局 | 对 `mortal_v3.pth` | 10–15 min |
+
+**一轮 ≈ 1–1.2 小时**。第一轮不要加 `EXTRA_LOGS`，先看纯本轮数据的表现；第二轮起建议
+`EXTRA_LOGS=build/rl_logs/iter1` 并进来，稳定分布。
+
+## 2. 保存与 batch
+
+- **保存间隔：2000 步**（≈8–10 分钟一个检查点；9.44M 参数 fp32 ≈ 38MB/个）。
+  保留最近 3 个 + `last.pt` + `final.pt`，旧检查点自动删，单轮磁盘 <200MB。
+- **batch：默认 256**。显存实测约 1.3GB/192，256/512 都很宽松；只有出现
+  “GPU 利用率 <60% 且样本/s <1500” 才升到 512（`BATCH=512`），否则没必要——
+  瓶颈通常在 dataloader/环境，不在显存。
+- **CQL 权重：1.0** 起步；如果 `[val]` 的 `cql` 项长期 >2 而 td 不降，降到 0.3。
+- **学习率：3e-4 余弦到 10%**（沿用蒸馏配置）；RL 阶段如果 loss 剧烈震荡，改 1e-4。
+
+## 3. 监控：三层
+
+1. **每 1000 步（离线）**：`runs/<run>/metrics.jsonl` 里的 `event:"val"`，
+   看 `loss/td/cql/aux`。这里只判断“有没有发散/过拟合”，不代表棋力。
+2. **每 2000 步（保存时）**：`runs/<run>/saves.md` 追加一行
+   （time/step/loss/td/cql/aux/lr/样本/检查点），人眼扫一眼即可。
+3. **每轮结束（1v3 200 局）**：`runs/<run>/card.md` 与仓库里的
+   `train/TRAINING-LOG.md`，记录 `avg_rank/avg_pt`。
+
+判读规则（很重要）：
+
+- 200 局 1v3 的 SE ≈ 0.08；**差 0.05 以内当噪声**，别为一次波动改参数。
+- 要确认 0.05 的提升，至少 400 局；要确认 0.02，得 2000 局以上。
+- `td` 下降但 1v3 不变 = 在拟合旧策略，不是变强；优先看 1v3。
+
+## 4. 调参阶梯（按顺序，不要一次改多个）
+
+| 轮次 | 目的 | 改动 |
+|---|---|---|
+| rl1 | 基线 | 全默认，12k 步 |
+| rl2 | 数据 | `EXTRA_LOGS=iter1`，12k 步 |
+| rl3 | 探索 | `TEMPERATURE=1.3`（生成更多样），12k 步 |
+| rl4 | 稳定性 | lr 1e-4 + `BATCH=512` |
+| rl5 | CQL | `--cql-weight 0.3`（手工改脚本） |
+
+每轮只改一个变量；结果记进 `TRAINING-LOG.md`。连续两轮 1v3 不升，先扩生成量
+（4096→8192 局）再谈调参。
+
+## 5. “子项目管控”的建议
+
+**不建议**为训练单独开仓库或 git submodule——检查点和日志不该进 git，模型代码和
+C 引擎又必须同版本，拆开只会制造版本错配。推荐：
+
+- 训练代码留在本仓库 `train/`；`runs/`、`build/` 全部 `.gitignore`。
+- 每次“代码/参数变更”一次 commit；`runs/<name>/config.json` 自动记录
+  `git` 短 SHA 和 `git_dirty`，能追到是哪版代码跑出来的。
+- `train/TRAINING-LOG.md` 随仓库提交，作为跨轮次的成绩单。
+- run 命名：`rl1`、`rl2`…；同一轮试参数用 `RUN_NAME=rl2b`，**不要覆盖旧 run**。
+- 需要长期保存的检查点，手动拷到 `build/keep/` 或网盘，不要塞 git。
+
+## 6. 明早开机命令
+
+```bash
+cd ~/dsh_Workspace/projects/game/mortal-c
+bash train/rl/run_round.sh 1 4096 12000
+```
+
+中途看：
+
+```bash
+tail -f runs/rl1/train.log          # 训练进度
+tail -f runs/rl1/saves.md           # 每次保存的指标
+cat runs/rl1/metrics.jsonl | tail   # 机器可读
+```
+
+跑完后把 `runs/rl1/card.md` 发我，或直接说“继续”，我按结果决定下一轮。
+
+## 7. 回退
+
+- 基线始终保留：`build/models/student_v4.onnx`（2.545）。
+- 若 rl1 的 1v3 > 2.60（明显变差）：回退到 `student_v4`，检查
+  `--temperature` 是否过高、CQL 权重是否过大。
+- 检查点都在 `build/rl_run1/step-*.pt`，随时可 `--init` 回去。

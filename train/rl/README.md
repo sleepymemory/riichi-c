@@ -20,6 +20,8 @@
 | `gen.py` | 用当前策略自对弈生成 mjai 日志（供训练/评测） |
 | `data_rl.py` | 回放日志出 (obs, mask, action, reward, rank)；`--probe` 统计样本速度/动作分布 |
 | `train_rl.py` | 离线 CQL：`smooth_l1(q(s,a), reward) + β·(logsumexp(q)−q(s,a)) + 0.05·CE(rank)` |
+| `run_round.sh` | 一轮完整流水线：生成 → 训练 → 导出 → 1v3 → 记账 |
+| `../tracker.py` | run 目录（config/metrics/saves/card）与 `train/TRAINING-LOG.md` |
 
 ## 前置
 
@@ -48,11 +50,28 @@ python3 -m train.rl.train_rl --logs build/rl_logs/smoke \
 ## 明早一键
 
 ```bash
-bash train/rl/run_round.sh 1        # 4096 局 + 12k 步，产出 build/rl_run1/final.pt
+bash train/rl/run_round.sh 1        # 生成 4096 局 → 12k 步 → 导出 → 1v3 200 局
 ```
 
-脚本内容见 `run_round.sh`：先 `gen`（128 并发，约 1.5–2 小时视磁盘而定），
-再 `train_rl`（约 40–60 分钟），最后打印日志路径。
+四个阶段（`run_round.sh`）：
+
+1. `gen`：128 并发，约 12–15 分钟（实测约 5 局/s）；
+2. `train_rl`：12k 步，约 40 分钟；
+3. `export_onnx`；
+4. `play_vs` 1v3 200 局，约 12 分钟。
+
+产物：`build/rl_run1/final.pt`、`student.onnx`、`runs/rl1/{card.md,saves.md}`；
+`train/TRAINING-LOG.md` 自动追加一行成绩。
+
+看的文件：
+
+- `runs/rl1/train.log`：每一步的滚动指标；
+- `runs/rl1/saves.md`：每 2000 步一行（loss/td/cql/aux/lr/样本速度）；
+- `runs/rl1/metrics.jsonl`：机器可读，含每 1000 步的 `[val]`；
+- `runs/rl1/card.md`：本轮摘要（含 eval 的 avg_rank）。
+
+完整训练计划（保存间隔、batch、调参阶梯、子项目管控建议）见
+[`docs/TRAINING-PLAN.md`](../../docs/TRAINING-PLAN.md)。
 
 ## reward / 数据口径
 
