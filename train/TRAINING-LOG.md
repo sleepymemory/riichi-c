@@ -28,3 +28,6 @@
 
 | date | run | steps | best avg_rank | note |
 |---|---|---|---|---|
+| 2026-12-08 | smoke_val | 105020 |  | init=build/distill_big5/final.pt games=/tmp/rlv |
+| 2026-12-08 | smoke2 | 105020 |  | init=build/distill_big5/final.pt games=/tmp/rlv |
+| 2026-12-08 | smoke3 | 105005 |  | init=build/distill_big5/final.pt games=/tmp/rlv |

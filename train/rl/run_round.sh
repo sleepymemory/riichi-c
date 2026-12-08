@@ -97,7 +97,7 @@ python3 -m train.export_onnx \
     --ckpt "$OUT_DIR/final.pt" \
     --out "$OUT_DIR/student.onnx"
 
-echo "[run_round] stage 4/4: 1v3 200 局（对手 ${TEACHER}）"
+echo "[run_round] stage 4/4: 1v3 ${EVAL_GAMES} 局（对手 ${TEACHER}）"
 python3 -m train.play_vs \
     --student "$OUT_DIR/student.onnx" \
     --teacher "$TEACHER" \

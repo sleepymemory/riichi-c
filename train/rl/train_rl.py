@@ -94,8 +94,15 @@ def main() -> int:
     paths = list_logs(args.logs)
     if len(paths) < 2:
         raise SystemExit(f"{args.logs} 里的日志太少（{len(paths)}）")
-    eval_paths = paths[-args.eval_games:]
-    train_paths = paths[:-args.eval_games] if len(paths) > args.eval_games else paths
+    # 留出集要在整个语料里均匀抽，不能取“排序末尾”（末尾常是别的策略的日志，
+    # 分布不同会让 [val] 与训练 loss 差好几倍）。按固定步长取样，其余全用于训练。
+    if args.eval_games and len(paths) > args.eval_games:
+        stride = max(1, len(paths) // args.eval_games)
+        eval_paths = paths[::stride][:args.eval_games]
+        taken = set(eval_paths)
+        train_paths = [p for p in paths if p not in taken]
+    else:
+        eval_paths, train_paths = [], paths
 
     obs_h = {1: 938, 2: 942, 3: 934, 4: 1012}[args.version]
     cfg = {"d": 288, "layers": 9, "heads": 4, "ff": 1152}
