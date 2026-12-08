@@ -11,6 +11,7 @@ import glob
 import json
 import os
 import re
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -51,6 +52,48 @@ def _rel(path: str) -> str:
         return os.path.relpath(path, ROOT)
     except ValueError:
         return path
+
+
+_cpu_lock = threading.Lock()
+_cpu_prev = {"t": 0.0, "us": 0}
+
+
+def _read_usec(path: str) -> int:
+    try:
+        for line in open(path):
+            if line.startswith("usage_usec"):
+                return int(line.split()[1])
+    except OSError:
+        pass
+    return 0
+
+
+def cpu_percent() -> float | None:
+    """本容器 cgroup 的 CPU 占用（两次采样之间），% of all cores。"""
+    us = _read_usec("/sys/fs/cgroup/cpu.stat")
+    now = time.monotonic()
+    with _cpu_lock:
+        prev_t, prev_us = _cpu_prev["t"], _cpu_prev["us"]
+        _cpu_prev["t"], _cpu_prev["us"] = now, us
+    if not prev_us or not us or now <= prev_t:
+        return None
+    cores = os.cpu_count() or 1
+    pct = (us - prev_us) / 1e6 / (now - prev_t) / cores * 100.0
+    return max(0.0, min(100.0, pct))
+
+
+def mem_info() -> tuple[float, float]:
+    total = avail = 0
+    try:
+        for line in open("/proc/meminfo"):
+            k, v = line.split(":", 1)
+            if k == "MemTotal":
+                total = int(v.split()[0]) / 1024 ** 2
+            elif k == "MemAvailable":
+                avail = int(v.split()[0]) / 1024 ** 2
+    except (OSError, ValueError):
+        pass
+    return round(total - avail, 1), round(total, 1)
 
 
 def parse_distill(path: str) -> dict:
@@ -188,6 +231,7 @@ def state() -> dict:
         d.pop("mtime", None)
     load = os.getloadavg()
     st = os.statvfs(ROOT)
+    mem_used, mem_total = mem_info()
     return {
         "now": time.strftime("%Y-%m-%d %H:%M:%S"),
         "jobs": running_jobs(),
@@ -197,6 +241,10 @@ def state() -> dict:
         "runs": collect_runs(),
         "rounds": collect_rounds(),
         "load": [round(x, 2) for x in load],
+        "cpu_pct": cpu_percent(),
+        "cpu_cores": os.cpu_count() or 1,
+        "mem_used_gb": mem_used,
+        "mem_total_gb": mem_total,
         "disk_free_gb": round(st.f_bavail * st.f_frsize / 1e9, 1),
         "disk_total_gb": round(st.f_blocks * st.f_frsize / 1e9, 1),
     }
@@ -378,7 +426,8 @@ INDEX_HTML = r"""<!doctype html>
     <div class="chips">
       <span class="chip"><i class="dot" id="dot"></i><span id="chipJobs">连接中</span></span>
       <span class="chip" id="chipDisk">磁盘 --</span>
-      <span class="chip" id="chipLoad">负载 --</span>
+      <span class="chip" id="chipCpu">CPU --</span>
+      <span class="chip" id="chipMem">内存 --</span>
       <span class="chip" id="chipTime">--:--:--</span>
     </div>
   </header>
@@ -464,7 +513,9 @@ function render(s){
   $('#chipJobs').textContent = s.jobs.length ? `${s.jobs.length} 个任务运行中` : '空闲';
   $('#dot').className = 'dot' + (s.jobs.length ? ' pulse' : ' off');
   $('#chipDisk').textContent = `磁盘 ${s.disk_free_gb}G / ${s.disk_total_gb}G`;
-  $('#chipLoad').textContent = `负载 ${s.load.join(' / ')}`;
+  $('#chipCpu').textContent = s.cpu_pct == null ? `CPU 采样中 · ${s.cpu_cores} 核`
+    : `CPU ${s.cpu_pct.toFixed(0)}% · ${s.cpu_cores} 核`;
+  $('#chipMem').textContent = `内存 ${s.mem_used_gb} / ${s.mem_total_gb}G`;
   $('#chipTime').textContent = s.now.slice(11);
   $('#kpiNow').textContent = s.now.slice(0,10);
 
