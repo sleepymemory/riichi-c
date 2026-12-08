@@ -191,7 +191,7 @@ def make_split(index: str, out_dir: str, train_games: int, val_games: int,
 
 
 @torch.no_grad()
-def validate(model, loader, device, max_batches: int = 40) -> dict:
+def validate(model, loader, device, max_batches: int = 40, aux_w: float = 0.2) -> dict:
     model.eval()
     loss_sum = acc = total = 0
     for bi, batch in enumerate(loader):
@@ -205,7 +205,7 @@ def validate(model, loader, device, max_batches: int = 40) -> dict:
             q, aux = model(obs, return_aux=True)
         q = q.float()
         logits = q.masked_fill(~mask, -1e9)
-        loss = F.cross_entropy(logits, label) + 0.2 * F.cross_entropy(aux.float(), rank)
+        loss = F.cross_entropy(logits, label) + aux_w * F.cross_entropy(aux.float(), rank)
         pred = logits.argmax(-1)
         loss_sum += loss.item() * obs.shape[0]
         acc += (pred == label).sum().item()
@@ -247,6 +247,11 @@ def main() -> int:
     ap.add_argument("--snapshot-min", type=float, default=30.0)
     ap.add_argument("--val-batches", type=int, default=40)
     ap.add_argument("--compile", action="store_true")
+    ap.add_argument("--aux-weight", type=float, default=0.1)
+    ap.add_argument("--gn-skip", type=float, default=8.0, help="梯度范数超过该值则跳过该步")
+    ap.add_argument("--cool-loss", type=float, default=1.5, help="loss 超过该值触发 lr 冷却")
+    ap.add_argument("--cool-factor", type=float, default=0.5)
+    ap.add_argument("--min-lr", type=float, default=1e-5)
     ap.add_argument("--resume", default="", help="从 checkpoint 续训")
     ap.add_argument("--seed", type=int, default=1234)
     a = ap.parse_args()
@@ -287,7 +292,8 @@ def main() -> int:
 
     train_ds = BCDataset(split["train"], version=a.version, seed=a.seed, buffer=a.buffer)
     train_dl = DataLoader(train_ds, batch_size=a.batch, num_workers=a.workers,
-                          pin_memory=True, prefetch_factor=4, persistent_workers=True)
+                          pin_memory=True, prefetch_factor=4, persistent_workers=True,
+                          drop_last=True)
     val_ds = BCDataset(split["val"], version=a.version, seed=a.seed + 7, buffer=1)
     val_dl = DataLoader(val_ds, batch_size=a.batch, num_workers=4, pin_memory=True)
 
@@ -308,6 +314,9 @@ def main() -> int:
     run_acc = 0
     run_n = 0
     skipped = 0
+    cooled = 0
+    bad_streak = 0
+    lr_scale = float(ck.get("lr_scale", 1.0)) if a.resume else 1.0
     gn_last = 0.0
     t_last = time.time()
     t_last_n = 0
@@ -322,7 +331,7 @@ def main() -> int:
         st = {"cycle": cycle, "step": step, "epoch": epoch, "samples": samples,
               "games": len(split["train"]), "elapsed": time.time() - started + elapsed_prior,
               "started": started, "cycle_start": cycle_start, "updated": time.time(),
-              "skipped": skipped}
+              "skipped": skipped, "cooled": cooled, "lr_scale": lr_scale}
         st.update(kw)
         tmp = os.path.join(a.out, "state.json.tmp")
         with open(tmp, "w") as f:
@@ -333,12 +342,12 @@ def main() -> int:
         ck = {"model": (model._orig_mod if hasattr(model, "_orig_mod") else model).state_dict(),
               "optim": opt.state_dict(), "config": cfg, "version": a.version,
               "step": step, "cycle": cycle, "elapsed": time.time() - started + elapsed_prior,
-              "samples": samples, "epoch": epoch}
+              "samples": samples, "epoch": epoch, "lr_scale": lr_scale, "cooled": cooled}
         torch.save(ck, os.path.join(a.out, tag))
 
     def do_cycle_end():
         nonlocal cycle, cycle_start, last_snap
-        ev = validate(model, val_dl, device, a.val_batches)
+        ev = validate(model, val_dl, device, a.val_batches, a.aux_weight)
         ev.update({"cycle": cycle, "step": step, "samples": samples,
                    "elapsed": time.time() - started + elapsed_prior})
         vals.write(json.dumps(ev) + "\n"); vals.flush()
@@ -361,7 +370,7 @@ def main() -> int:
         mask = batch["mask"].to(device, non_blocking=True)
         label = batch["label"].to(device, non_blocking=True)
         rank = batch["rank"].to(device, non_blocking=True)
-        lr = lr_at(step)
+        lr = max(a.min_lr, lr_at(step) * lr_scale)
         for g in opt.param_groups:
             g["lr"] = lr
         opt.zero_grad(set_to_none=True)
@@ -369,11 +378,18 @@ def main() -> int:
             q, aux = model(obs, return_aux=True)
         q = q.float()
         logits = q.masked_fill(~mask, -1e9)
-        loss = F.cross_entropy(logits, label) + 0.2 * F.cross_entropy(aux.float(), rank)
+        loss = F.cross_entropy(logits, label) + a.aux_weight * F.cross_entropy(aux.float(), rank)
         loss.backward()
         gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         gn_last = float(gn)
-        if not math.isfinite(gn_last) or gn_last > 100.0:
+        lv = loss.item()
+        bad_streak = bad_streak + 1 if lv > a.cool_loss else 0
+        if bad_streak >= 3 and lr_scale > 0.05:
+            # 连续 3 步 loss 异常抬高：lr 减半，避免进入恶性循环
+            lr_scale = max(0.05, lr_scale * a.cool_factor)
+            cooled += 1
+            bad_streak = 0
+        if not math.isfinite(gn_last) or gn_last > a.gn_skip:
             # 发散保护：跳过这一步，不让坏梯度污染权重
             opt.zero_grad(set_to_none=True)
             skipped += 1
@@ -391,7 +407,8 @@ def main() -> int:
             t_last, t_last_n = now, samples
             m = {"t": now, "step": step, "cycle": cycle, "samples": samples,
                  "loss": run_loss / max(1, 50), "acc": run_acc / max(1, run_n),
-                 "lr": lr, "sps": sps, "gn": gn_last, "skipped": skipped}
+                 "lr": lr, "sps": sps, "gn": gn_last, "skipped": skipped,
+                 "cooled": cooled, "lr_scale": lr_scale}
             metrics.write(json.dumps(m) + "\n"); metrics.flush()
             run_loss = 0.0; run_acc = 0; run_n = 0
             write_state(loss=m["loss"], acc=m["acc"], sps=sps, lr=lr)

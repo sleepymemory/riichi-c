@@ -141,3 +141,15 @@ cat runs/rl1/metrics.jsonl | tail   # 机器可读
   `train/bc.py` 增加 `gn>100 跳过该步` 的发散保护，resume 时恢复 `samples` 计数。
 - 新 run 07:06 起，`--total-steps 1,150,000`（约 0.98 epoch），预计 13:25 结束。
 - 若 200k–230k 同一区间再次抬头：先降到 lr 8e-5，仍不稳则关闭 bf16 autocast 用 fp32。
+
+### 2026-12-09 第二次发散（07:28）与 A 方案
+
+- 07:06 从 157,725 续训、lr 1.2e-4，step 211.5k 起 loss 0.77→2.0、acc 79%→73%、gn 5–6，07:28 手动止损。
+- 数据侧复查：发散区间（1,560 文件 / 102 万样本）逐样本 CE，mean 0.537、p99 4.16、无 NaN、无脏标签 → 判为优化不稳定，不是坏数据。
+- 处置（A 方案，07:42 生效）：
+  - 回滚 `build/bc_train/last.pt`（step 157,725）；
+  - lr 8e-5、aux 权重 0.1；
+  - `gn > 8` 跳过该步；连续 3 步 loss > 1.5 则 `lr_scale ×= 0.5`（下限 0.05，写进 state/ckpt，resume 恢复）；
+  - `--compile`（reduce-overhead）+ `drop_last=True`。
+- 实测吞吐 14.5k samples/s（原 11k，+31%）；resume 后 loss 0.63、gn 0.8。
+- 重启脚本：`bash scripts/bc_start.sh`（会自动查重、resume last.pt；可加 `--lr 4e-5` 等额外参数）。
