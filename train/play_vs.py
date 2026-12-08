@@ -69,6 +69,46 @@ class OnnxEngine:
         return actions.tolist(), qm.tolist(), m.tolist(), [True] * len(x)
 
 
+class EnsembleOnnxEngine:
+    """多个 ONNX 模型的概率集成：各模型在合法动作上做 softmax，再平均。
+
+    概率平均对 q 的绝对尺度不敏感，适合把不同来源的 Mortal 权重混在一起。
+    """
+
+    def __init__(self, paths, version: int, name: str):
+        import onnxruntime as ort
+
+        self.engine_type = "mortal"
+        self.name = name
+        self.version = version
+        self.is_oracle = False
+        self.enable_quick_eval = False
+        self.enable_rule_based_agari_guard = True
+        self.sess = [ort.InferenceSession(p, providers=["CPUExecutionProvider"]) for p in paths]
+        self._in = [s.get_inputs()[0].name for s in self.sess]
+        self._mask_in = [s.get_inputs()[1].name if len(s.get_inputs()) > 1 else None
+                         for s in self.sess]
+        self._out = [s.get_outputs()[0].name for s in self.sess]
+
+    def react_batch(self, obs, masks, invisible_obs):
+        x = np.stack(obs, axis=0).astype(np.float32)
+        m = np.stack(masks, axis=0).astype(bool)
+        prob = np.zeros((len(x), 46), dtype=np.float64)
+        for i, s in enumerate(self.sess):
+            feeds = {self._in[i]: x}
+            if self._mask_in[i] is not None:
+                feeds[self._mask_in[i]] = m
+            q = s.run([self._out[i]], feeds)[0]
+            qm = np.where(m, q, -np.inf)
+            qm = qm - qm.max(-1, keepdims=True)
+            p = np.exp(qm)
+            p /= np.maximum(p.sum(-1, keepdims=True), 1e-30)
+            prob += p
+        prob /= len(self.sess)
+        actions = prob.argmax(-1)
+        return actions.tolist(), prob.tolist(), m.tolist(), [True] * len(x)
+
+
 def load_teacher_engine(path: str, version: int, device: str):
     sd = torch.load(path, map_location="cpu", weights_only=False)
     cfg = sd["config"]
@@ -88,7 +128,8 @@ def load_teacher_engine(path: str, version: int, device: str):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--student", required=True)
+    ap.add_argument("--student", default="")
+    ap.add_argument("--ensemble", default="", help="逗号分隔的 ONNX 列表，做概率平均集成")
     ap.add_argument("--teacher", required=True)
     ap.add_argument("--version", type=int, default=3)
     ap.add_argument("--games", type=int, default=100)
@@ -97,9 +138,17 @@ def main() -> int:
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--student-first", action="store_true", help="学生当 challenger（默认是）")
     a = ap.parse_args()
+    if not a.student and not a.ensemble:
+        ap.error("需要 --student 或 --ensemble")
 
     os.makedirs(a.log_dir, exist_ok=True)
-    student = OnnxEngine(a.student, a.version, "student")
+    if a.ensemble:
+        paths = [p.strip() for p in a.ensemble.split(",") if p.strip()]
+        student = EnsembleOnnxEngine(paths, a.version, "student")
+        student_id = a.ensemble
+    else:
+        student = OnnxEngine(a.student, a.version, "student")
+        student_id = a.student
     teacher = load_teacher_engine(a.teacher, a.version, a.device)
 
     seeds = a.games // 4
@@ -118,7 +167,7 @@ def main() -> int:
     with open(os.path.join(a.log_dir, "result.json"), "w") as f:
         _json.dump({"rankings": list(map(int, rankings)),
                     "avg_rank": float(avg_rank), "avg_pt": float(avg_pt),
-                    "games": a.games, "student": a.student, "teacher": a.teacher}, f, indent=2)
+                    "games": a.games, "student": student_id, "teacher": a.teacher}, f, indent=2)
     print(f"challenger=student rankings={list(map(int, rankings))} avg_rank={avg_rank:.3f} avg_pt={avg_pt:.1f}")
     return 0
 

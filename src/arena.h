@@ -64,11 +64,23 @@ typedef struct rp_reaction {
     rp_meta kan_meta;
 } rp_reaction;
 
+/* 用动作下标（0..45）表达的一个座位动作。kan_tile 只在杠选择时用（否则 -1）。 */
+typedef struct rp_action {
+    int game;   /* session 用；单局接口忽略 */
+    int seat;
+    int action;
+    int kan_tile;
+} rp_action;
+
 /* 新建一局（天凤半庄：length=8，初始 25000）。obs_version 决定观测行数。
  * names 可为 NULL（写日志时用 "p0".."p3"）。 */
 rp_game *rp_game_new(char names[4][32], int obs_version,
                      char *err, size_t errlen);
 void rp_game_free(rp_game *g);
+
+/* 深拷贝当前对局状态（搜索用）。clone 共享 ctx、不写日志，
+ * 由 rp_game_free 释放。 */
+int rp_game_clone(const rp_game *src, rp_game **out, char *err, size_t errlen);
 
 /* gzip 级别 1..9（默认 9）。训练日志可用 3 左右换吞吐。 */
 void rp_game_set_gzip_level(rp_game *g, int level);
@@ -92,8 +104,16 @@ rp_arena_result rp_game_poll(rp_game *g, rp_decision *dec, int *n_dec,
 int rp_game_commit(rp_game *g, const rp_reaction *react, int n,
                    char *err, size_t errlen);
 
+/* 按动作下标提交（内部调用 rp_action_to_event），用于搜索/评测驱动。
+ * 每个 seat 必须出现在上一轮 poll 的决策里。 */
+int rp_game_commit_actions(rp_game *g, const rp_action *acts, int n,
+                           char *err, size_t errlen);
+
 int rp_game_ended(const rp_game *g);
+int rp_game_kyoku(const rp_game *g);
 const int32_t *rp_game_scores(const rp_game *g); /* 终局得分（END 后有效） */
+/* 当前分数（进行中为实时分数，结束后为终局分数）。 */
+void rp_game_live_scores(const rp_game *g, int32_t out[4]);
 
 /* 0..45 动作下标 -> mjai 事件（语义见 agent/mortal.rs）。
  * 返回 1 表示事件有效，0 表示该动作在当前状态下非法（out 置为 RP_EV_NONE）。

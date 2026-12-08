@@ -30,15 +30,6 @@ extern "C" {
 
 typedef struct rp_session rp_session;
 
-/* 提交给 session 的动作。game 来自 rp_session_game_of，seat 来自
- * rp_decision.seat，action 是 0..45，kan_tile 只在杠选择时用（否则 -1）。 */
-typedef struct rp_action {
-    int game;
-    int seat;
-    int action;
-    int kan_tile;
-} rp_action;
-
 /* 新建 session。refill=1 时局结束后自动补新局；refill=0 时跑完即 done。 */
 rp_session *rp_session_new(int n_games, int obs_version, int refill,
                            char names[4][32], char *err, size_t errlen);

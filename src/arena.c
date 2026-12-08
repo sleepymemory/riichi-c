@@ -119,6 +119,8 @@ struct rp_game {
     int obs_version;
     int need_obs;
     int gzip_level;
+    int silent;   /* 1 = 不写日志（搜索克隆用） */
+    int owns_ctx; /* 1 = 本对象负责释放 ctx */
     char names[4][32];
     uint64_t nonce;
     uint64_t key;
@@ -161,6 +163,9 @@ static int b_log(rp_board *b, const rp_event *ev, const rp_meta *meta)
 {
     rp_buf *buf = &b->g->buf;
 
+    if (b->g->silent) {
+        return RP_OK;
+    }
     buf->len = 0;
     if (rp_mjai_write_event(buf, ev) != 0) {
         return RP_ERR_INTERNAL;
@@ -969,6 +974,7 @@ rp_game *rp_game_new(char names[4][32], int obs_version, char *err, size_t errle
     g->obs_version = obs_version;
     g->need_obs = 1;
     g->gzip_level = 9;
+    g->owns_ctx = 1;
     g->length = 8;
     for (i = 0; i < 4; i++) {
         g->init_scores[i] = 25000;
@@ -1003,6 +1009,81 @@ rp_game *rp_game_new(char names[4][32], int obs_version, char *err, size_t errle
     return g;
 }
 
+int rp_game_clone(const rp_game *src, rp_game **out, char *err, size_t errlen)
+{
+    rp_game *g;
+    int i;
+
+    if (out == NULL) {
+        return RP_ERR_INVALID_ARG;
+    }
+    *out = NULL;
+    if (src == NULL || src->ctx == NULL) {
+        if (err != NULL) {
+            snprintf(err, errlen, "clone: invalid source game");
+        }
+        return RP_ERR_INVALID_ARG;
+    }
+    g = calloc(1, sizeof(*g));
+    if (g == NULL) {
+        if (err != NULL) {
+            snprintf(err, errlen, "clone: out of memory");
+        }
+        return RP_ERR_OOM;
+    }
+    memcpy(g, src, sizeof(*g));
+    /* 共享 ctx，但不负责释放；不写日志。 */
+    g->owns_ctx = 0;
+    g->silent = 1;
+    g->log = NULL;
+    g->buf.data = NULL;
+    g->buf.len = 0;
+    g->buf.cap = 0;
+    g->buf.oom = 0;
+    g->obs = malloc(sizeof(float) * OBS_SIZE * 4);
+    g->masks = calloc((size_t)RP_ACTION_SPACE * 4, 1);
+    g->kan_obs = malloc(sizeof(float) * OBS_SIZE * 4);
+    g->kan_masks = calloc((size_t)RP_ACTION_SPACE * 4, 1);
+    if (g->obs == NULL || g->masks == NULL || g->kan_obs == NULL
+        || g->kan_masks == NULL) {
+        rp_game_free(g);
+        if (err != NULL) {
+            snprintf(err, errlen, "clone: out of memory");
+        }
+        return RP_ERR_OOM;
+    }
+    if (src->b != NULL) {
+        g->b = calloc(1, sizeof(rp_board));
+        if (g->b == NULL) {
+            rp_game_free(g);
+            if (err != NULL) {
+                snprintf(err, errlen, "clone: out of memory");
+            }
+            return RP_ERR_OOM;
+        }
+        memcpy(g->b, src->b, sizeof(rp_board));
+        g->b->g = g;
+        for (i = 0; i < 4; i++) {
+            if (src->b->ps[i] == NULL) {
+                g->b->ps[i] = NULL;
+                continue;
+            }
+            g->b->ps[i] = rp_ps_alloc(g->ctx, (uint8_t)i);
+            if (g->b->ps[i] == NULL) {
+                rp_game_free(g);
+                if (err != NULL) {
+                    snprintf(err, errlen, "clone: out of memory");
+                }
+                return RP_ERR_OOM;
+            }
+            memcpy(g->b->ps[i], src->b->ps[i], sizeof(struct rp_ps));
+            g->b->ps[i]->ctx = g->ctx;
+        }
+    }
+    *out = g;
+    return RP_OK;
+}
+
 void rp_game_free(rp_game *g)
 {
     if (g == NULL) {
@@ -1013,7 +1094,7 @@ void rp_game_free(rp_game *g)
         rp_log_close(g->log);
     }
     rp_buf_free(&g->buf);
-    if (g->ctx != NULL) {
+    if (g->ctx != NULL && g->owns_ctx) {
         rp_free(g->ctx);
     }
     free(g->obs);
@@ -1138,6 +1219,7 @@ rp_arena_result rp_game_poll(rp_game *g, rp_decision *dec, int *n_dec,
                              char *err, size_t errlen)
 {
     *n_dec = 0;
+    g->n_dec = 0;
     if (g->finalized) {
         return RP_ARENA_END;
     }
@@ -1191,6 +1273,11 @@ rp_arena_result rp_game_poll(rp_game *g, rp_decision *dec, int *n_dec,
             if (r != RP_OK) {
                 return RP_ARENA_ERROR;
             }
+            /* 存一份给 commit_actions（按座位找决策）用。 */
+            if (*n_dec > 0) {
+                memcpy(g->dec, dec, sizeof(rp_decision) * (size_t)(*n_dec));
+            }
+            g->n_dec = *n_dec;
             return RP_ARENA_IN_GAME;
         }
 
@@ -1337,11 +1424,76 @@ int rp_game_commit(rp_game *g, const rp_reaction *react, int n, char *err, size_
     return RP_OK;
 }
 
+int rp_game_commit_actions(rp_game *g, const rp_action *acts, int n,
+                           char *err, size_t errlen)
+{
+    rp_reaction react[4];
+    int i;
+
+    if (g == NULL || n < 0 || n > 4 || (n > 0 && acts == NULL)) {
+        if (err != NULL) {
+            snprintf(err, errlen, "commit_actions: invalid argument");
+        }
+        return RP_ERR_INVALID_ARG;
+    }
+    if (g->ended) {
+        return g_finalize(g);
+    }
+    memset(react, 0, sizeof(react));
+    for (i = 0; i < n; i++) {
+        rp_decision *d = NULL;
+        int k;
+
+        for (k = 0; k < g->n_dec; k++) {
+            if (g->dec[k].seat == acts[i].seat) {
+                d = &g->dec[k];
+                break;
+            }
+        }
+        if (d == NULL) {
+            if (err != NULL) {
+                snprintf(err, errlen, "commit_actions: seat %d is not to act",
+                         acts[i].seat);
+            }
+            return RP_ERR_INVALID_ARG;
+        }
+        react[i].seat = acts[i].seat;
+        react[i].has_meta = 0;
+        react[i].has_kan_meta = 0;
+        if (!rp_action_to_event(d, acts[i].action, acts[i].kan_tile, &react[i].ev)) {
+            if (err != NULL) {
+                snprintf(err, errlen,
+                         "commit_actions: action %d is not legal for seat %d",
+                         acts[i].action, acts[i].seat);
+            }
+            return RP_ERR_STATE;
+        }
+    }
+    return rp_game_commit(g, react, n, err, errlen);
+}
+
 int rp_game_ended(const rp_game *g)
 {
     return g->ended;
 }
 
+int rp_game_kyoku(const rp_game *g)
+{
+    return g->kyoku;
+}
+
+/* 当前分数（对局进行中为实时分数；结束后等于终局分数）。 */
+void rp_game_live_scores(const rp_game *g, int32_t out[4])
+{
+    int i;
+
+    if (g == NULL || out == NULL) {
+        return;
+    }
+    for (i = 0; i < 4; i++) {
+        out[i] = g->ended ? g->final_scores[i] : g->scores[i];
+    }
+}
 const int32_t *rp_game_scores(const rp_game *g)
 {
     return g->final_scores;

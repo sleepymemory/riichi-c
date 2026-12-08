@@ -86,13 +86,7 @@ class TransformerQ(nn.Module):
 
     def forward(self, obs: Tensor, return_aux: bool = False):
         """obs: [B, obs_h, 34] float32 -> q: [B, 46]（未加 mask）。"""
-        x = obs.transpose(1, 2)              # [B, 34, obs_h]
-        x = self.ln_in(self.inp(x)) + self.pos
-        for blk in self.blocks:
-            x = blk(x)
-        x = self.ln_out(x)
-        h = torch.cat([x.mean(dim=1), x.amax(dim=1)], dim=-1)
-        h = self.pool(h)
+        h = self.encode(obs)
         v = self.v_head(h)
         a = self.a_head(h)
         q = v + a - a.mean(dim=-1, keepdim=True)
@@ -100,6 +94,58 @@ class TransformerQ(nn.Module):
             aux = self.aux_head(h) if self.aux_head is not None else None
             return q, aux
         return q
+
+    def encode(self, obs: Tensor) -> Tensor:
+        x = obs.transpose(1, 2)              # [B, 34, obs_h]
+        x = self.ln_in(self.inp(x)) + self.pos
+        for blk in self.blocks:
+            x = blk(x)
+        x = self.ln_out(x)
+        h = torch.cat([x.mean(dim=1), x.amax(dim=1)], dim=-1)
+        return self.pool(h)
+
+    def n_params(self) -> int:
+        return sum(p.numel() for p in self.parameters())
+
+
+class ValueNet(nn.Module):
+    """和 TransformerQ 同样的 encoder，只输出 V(s)。
+
+    训练目标是「本局最终顺位的期望点」（[3,1,-1,-3]），给搜索当叶子估值。
+    与 q 不同，V 是在同一尺度下可直接跨状态比较的。
+    """
+
+    def __init__(
+        self,
+        obs_h: int = 934,
+        d: int = 192,
+        heads: int = 4,
+        layers: int = 6,
+        ff: int = 768,
+    ):
+        super().__init__()
+        self.obs_h = obs_h
+        self.inp = nn.Linear(obs_h, d)
+        self.ln_in = nn.LayerNorm(d)
+        self.pos = nn.Parameter(torch.zeros(1, 34, d))
+        self.blocks = nn.ModuleList([Block(d, heads, ff) for _ in range(layers)])
+        self.ln_out = nn.LayerNorm(d)
+        self.pool = nn.Sequential(
+            nn.Linear(2 * d, 256),
+            nn.GELU(),
+        )
+        self.v_head = nn.Linear(256, 1)
+        self.apply(TransformerQ._init)
+
+    def forward(self, obs: Tensor) -> Tensor:
+        x = obs.transpose(1, 2)
+        x = self.ln_in(self.inp(x)) + self.pos
+        for blk in self.blocks:
+            x = blk(x)
+        x = self.ln_out(x)
+        h = torch.cat([x.mean(dim=1), x.amax(dim=1)], dim=-1)
+        h = self.pool(h)
+        return self.v_head(h).squeeze(-1)
 
     def n_params(self) -> int:
         return sum(p.numel() for p in self.parameters())

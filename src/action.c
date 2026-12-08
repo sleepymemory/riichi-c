@@ -29,31 +29,34 @@ static uint8_t tile_akaize(uint8_t t)
 static int pick_chi(const rp_decision *d, rp_reaction *r, int kind)
 {
     uint8_t pai = (uint8_t)d->last_kawa_tile;
+    uint8_t base = rp_tile_deaka(pai);
     uint8_t first, last;
     int can_aka = 0;
 
-    if (pai >= 27) {
+    /* 字牌不能吃；赤五（34..36）按 deaka 后的数牌处理。 */
+    if (base >= 27) {
         return 0;
     }
     memset(&r->ev, 0, sizeof(r->ev));
+    r->ev.pai = pai;
     if (kind == 0) { /* low: pai 是顺子最大的那张 */
-        uint8_t num = (uint8_t)(pai % 9);
-        first = rp_tile_next(pai);
-        can_aka = (num == 2 || num == 3) ? d->akas_in_hand[pai / 9] : 0;
+        uint8_t num = (uint8_t)(base % 9);
+        first = rp_tile_next(base);
+        can_aka = (num == 2 || num == 3) ? d->akas_in_hand[base / 9] : 0;
         r->ev.consumed[0] = can_aka ? tile_akaize(first) : first;
         r->ev.consumed[1] = can_aka ? tile_akaize(rp_tile_next(first))
                                     : rp_tile_next(first);
     } else if (kind == 1) { /* mid: pai 在中间 */
-        uint8_t num = (uint8_t)(pai % 9);
-        can_aka = (num == 3 || num == 5) ? d->akas_in_hand[pai / 9] : 0;
+        uint8_t num = (uint8_t)(base % 9);
+        can_aka = (num == 3 || num == 5) ? d->akas_in_hand[base / 9] : 0;
         r->ev.consumed[0] =
-            can_aka ? tile_akaize(rp_tile_prev(pai)) : rp_tile_prev(pai);
+            can_aka ? tile_akaize(rp_tile_prev(base)) : rp_tile_prev(base);
         r->ev.consumed[1] =
-            can_aka ? tile_akaize(rp_tile_next(pai)) : rp_tile_next(pai);
+            can_aka ? tile_akaize(rp_tile_next(base)) : rp_tile_next(base);
     } else { /* high: pai 是最小的那张 */
-        uint8_t num = (uint8_t)(pai % 9);
-        last = rp_tile_prev(pai);
-        can_aka = (num == 5 || num == 6) ? d->akas_in_hand[pai / 9] : 0;
+        uint8_t num = (uint8_t)(base % 9);
+        last = rp_tile_prev(base);
+        can_aka = (num == 5 || num == 6) ? d->akas_in_hand[base / 9] : 0;
         r->ev.consumed[0] =
             can_aka ? tile_akaize(rp_tile_prev(last)) : rp_tile_prev(last);
         r->ev.consumed[1] = can_aka ? tile_akaize(last) : last;
@@ -61,7 +64,6 @@ static int pick_chi(const rp_decision *d, rp_reaction *r, int kind)
     r->ev.type = RP_EV_CHI;
     r->ev.actor = (uint8_t)d->seat;
     r->ev.target = d->cans.target_actor;
-    r->ev.pai = pai;
     r->ev.n_consumed = 2;
     return 1;
 }
