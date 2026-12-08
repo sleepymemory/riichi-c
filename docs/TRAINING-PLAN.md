@@ -132,3 +132,12 @@ cat runs/rl1/metrics.jsonl | tail   # 机器可读
 3. **`nn.MultiheadAttention` → `F.scaled_dot_product_attention`**：34 token 的小 attention 用融合 kernel。
 4. **`torch.profiler` 定位 kernel 热点**：确认是 launch 开销还是访存，再决定是否融合线性层。
 5. 目标：9.44M 上 ≥20k samples/s；若达不到，先测 pure GPU 上限再回头调数据侧。
+
+## 训练稳定性（2026-12-09 事故记录）
+
+- 05:35 启动的 6.72M BC run 在 step 220k 后发散：lr 1.79e-4，loss 0.76 → 5.9，acc 79% → 67%。
+- 数据侧已排除：随机 400 局 / 257,425 样本扫描 obs，`max_abs=1.0`，无 nan/inf。
+- 处置：回滚到 step 157,725 checkpoint（`build/bc_train/good-backup.pt`）；lr 2e-4 → 1.2e-4；
+  `train/bc.py` 增加 `gn>100 跳过该步` 的发散保护，resume 时恢复 `samples` 计数。
+- 新 run 07:06 起，`--total-steps 1,150,000`（约 0.98 epoch），预计 13:25 结束。
+- 若 200k–230k 同一区间再次抬头：先降到 lr 8e-5，仍不稳则关闭 bf16 autocast 用 fp32。

@@ -281,7 +281,8 @@ def main() -> int:
         start_step = int(ck.get("step", 0))
         start_cycle = int(ck.get("cycle", 0))
         elapsed_prior = float(ck.get("elapsed", 0.0))
-        print(f"resumed {a.resume} step={start_step} cycle={start_cycle}", flush=True)
+        start_samples = int(ck.get("samples", 0))
+        print(f"resumed {a.resume} step={start_step} cycle={start_cycle} samples={start_samples}", flush=True)
     cfg = {"obs_h": obs_h, "d": a.d, "heads": a.heads, "layers": a.layers, "ff": a.ff}
 
     train_ds = BCDataset(split["train"], version=a.version, seed=a.seed, buffer=a.buffer)
@@ -302,10 +303,12 @@ def main() -> int:
     step = start_step
     cycle = start_cycle
     epoch = 0
-    samples = 0
+    samples = start_samples if a.resume else 0
     run_loss = 0.0
     run_acc = 0
     run_n = 0
+    skipped = 0
+    gn_last = 0.0
     t_last = time.time()
     t_last_n = 0
 
@@ -318,7 +321,8 @@ def main() -> int:
     def write_state(**kw):
         st = {"cycle": cycle, "step": step, "epoch": epoch, "samples": samples,
               "games": len(split["train"]), "elapsed": time.time() - started + elapsed_prior,
-              "started": started, "cycle_start": cycle_start, "updated": time.time()}
+              "started": started, "cycle_start": cycle_start, "updated": time.time(),
+              "skipped": skipped}
         st.update(kw)
         tmp = os.path.join(a.out, "state.json.tmp")
         with open(tmp, "w") as f:
@@ -367,7 +371,13 @@ def main() -> int:
         logits = q.masked_fill(~mask, -1e9)
         loss = F.cross_entropy(logits, label) + 0.2 * F.cross_entropy(aux.float(), rank)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        gn_last = float(gn)
+        if not math.isfinite(gn_last) or gn_last > 100.0:
+            # 发散保护：跳过这一步，不让坏梯度污染权重
+            opt.zero_grad(set_to_none=True)
+            skipped += 1
+            continue
         opt.step()
         step += 1
         samples += obs.shape[0]
@@ -381,7 +391,7 @@ def main() -> int:
             t_last, t_last_n = now, samples
             m = {"t": now, "step": step, "cycle": cycle, "samples": samples,
                  "loss": run_loss / max(1, 50), "acc": run_acc / max(1, run_n),
-                 "lr": lr, "sps": sps}
+                 "lr": lr, "sps": sps, "gn": gn_last, "skipped": skipped}
             metrics.write(json.dumps(m) + "\n"); metrics.flush()
             run_loss = 0.0; run_acc = 0; run_n = 0
             write_state(loss=m["loss"], acc=m["acc"], sps=sps, lr=lr)
