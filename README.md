@@ -34,6 +34,7 @@ top of it.
 
 How each number was produced: [docs/VERIFICATION.md](docs/VERIFICATION.md).
 Throughput: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Experiments (RL / distillation / external models): [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md).
 
 ## Quick start
 

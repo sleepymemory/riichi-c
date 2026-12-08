@@ -96,3 +96,26 @@ V 的 MAE（0.167）大于动作间 q 差（常见 0.05–0.1），argmax 基本
 
 结论：模型学到的是“接近 Mortal v3 教师水平的麻将”，不是过拟合或统计错觉。
 局限：所有对手都来自 Mortal 家族，没有外部天梯/人类盲评；不能据此宣称超人。
+
+## E7. 外部模型同台（2026-12-08，新结果）
+
+外部模型调研见 [EXTERNAL-MODELS.md](EXTERNAL-MODELS.md)。可对局的公开权重里，只有
+**riichippo 2025**（riichienv 规则引擎）被成功接进本轮测试；Mortal 家族 2026 的
+`mortal-rl-run` 也作为对照跑了 200 局。
+
+桥：`tools/riichienv_ours.py` 把 C `rp_ps` 当成 riichienv 的一个座位（事件逐条喂入，
+46 动作 → mjai → `select_action_from_mjai`）。1 局回归：`unmatched=0, mask_bad=0`。
+
+| 对局 | 局数 | avg_rank | avg_score |
+|---|---|---|---|
+| 学生 v4 vs 3×riichippo 2025（座位 0） | 20 | **1.30**（19 个一位） | 42,930 |
+| 学生 v4 vs 3×riichippo 2025（座位 1） | 10 | 1.40 | 37,070 |
+| 学生 v4 vs 3×随机 | 20 | 1.00 | 72,540 |
+| riichippo 2025 vs 3×随机 | 20 | 1.00 | 56,725 |
+| mortal-rl-run 2026 vs 教师 v3 | 200 | 2.600 | -6.3（pt） |
+| 20240308_mortal_min vs 教师 v3 | 200 | 2.450 | — |
+| 20240308 双模型集成 vs 教师 v3 | 100 | 2.440 | — |
+
+结论：公开的非 Mortal 模型（riichippo）能打，但在本环境下明显弱于我们的蒸馏学生；
+Mortal 2026 新权重（mortal-rl-run）也不如 20240308 社区权重。注意样本小、贪心策略、
+随机对手有天花板效应，只作为方向性结论。
