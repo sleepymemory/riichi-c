@@ -493,6 +493,15 @@ INDEX_HTML = r"""<!doctype html>
     .chart svg{height:84px}
     .scroll{margin:0 -6px;padding:0 6px}
   }
+  .chip.refresh{cursor:pointer;font:inherit;font-size:12px;color:var(--ink-2);background:var(--card);
+    border:1px solid var(--line-2);border-radius:999px;padding:6px 12px}
+  .chip.refresh:hover{color:var(--orange-2);border-color:var(--orange)}
+  .chip.refresh:active{transform:translateY(1px)}
+  .pull{position:fixed;left:0;right:0;top:0;height:0;overflow:hidden;display:grid;place-items:center;
+    background:linear-gradient(180deg,var(--orange-soft),rgba(248,226,211,0));color:var(--orange-2);
+    font-size:12px;font-weight:700;transition:height .15s;z-index:50}
+  .pull.on{height:52px}
+
   /* ---------- BC hero ---------- */
   .bc-hero{position:relative;overflow:hidden;background:linear-gradient(180deg,#fbf7ee,#f8f0e1);
     border:1px solid var(--line);border-radius:24px;box-shadow:var(--shadow);
@@ -523,6 +532,7 @@ INDEX_HTML = r"""<!doctype html>
 </style>
 </head>
 <body>
+<div class="pull" id="pull"><span id="pullText">下拉刷新</span></div>
 <div class="wrap">
   <header class="masthead">
     <div class="brand">
@@ -541,6 +551,7 @@ INDEX_HTML = r"""<!doctype html>
       <span class="chip" id="chipCpu">CPU --</span>
       <span class="chip" id="chipMem">内存 --</span>
       <span class="chip" id="chipTime">--:--:--</span>
+      <button class="chip refresh" id="refreshBtn" title="手动刷新">↻ 刷新</button>
     </div>
   </header>
 
@@ -606,7 +617,7 @@ INDEX_HTML = r"""<!doctype html>
     </section>
   </div>
 
-  <footer><span>riichi-c · libriichi C 迁移环境器</span><span>只读监控 · 无任何写入接口 · 5s 自动刷新</span></footer>
+  <footer><span>riichi-c · libriichi C 迁移环境器</span><span>只读监控 · 手动刷新（点「↻ 刷新」或在顶部下拉）</span></footer>
 </div>
 
 <script>
@@ -823,12 +834,29 @@ async function tick(){
     $('#err').style.display='none';
   }catch(e){
     $('#err').style.display='block';
-    $('#err').textContent='连接失败：'+e.message+'（页面会自动重试）';
+    $('#err').textContent='连接失败：'+e.message+'（点右上角「↻ 刷新」重试）';
     $('#dot').className='dot off';
   }
 }
-tick(); setInterval(tick,5000);
-document.addEventListener('visibilitychange',()=>{ if(!document.hidden) tick(); });
+tick();
+$('#refreshBtn').addEventListener('click', ()=>{ tick(); });
+// 顶部下拉一次 = 刷新一次；不做任何定时轮询
+function showPull(t){ $('#pullText').textContent = t; $('#pull').classList.add('on'); }
+function hidePull(){ $('#pull').classList.remove('on'); }
+let _touchY = null, _pulling = false;
+document.addEventListener('touchstart', e=>{
+  if (window.scrollY <= 0) _touchY = e.touches[0].clientY;
+}, {passive:true});
+document.addEventListener('touchmove', e=>{
+  if (_touchY === null) return;
+  const dy = e.touches[0].clientY - _touchY;
+  if (dy > 70 && !_pulling){ _pulling = true; showPull('松手刷新'); }
+  else if (dy <= 70 && _pulling){ _pulling = false; showPull('下拉刷新'); }
+}, {passive:true});
+document.addEventListener('touchend', ()=>{
+  if (_pulling){ _pulling = false; hidePull(); tick(); }
+  _touchY = null;
+});
 </script>
 </body>
 </html>
