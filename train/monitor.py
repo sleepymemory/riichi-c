@@ -211,7 +211,8 @@ def collect_rounds() -> list:
             if "ALL DONE" in line:
                 done = True
         gen_dir = os.path.join(ROOT, "build", f"dagger_{name}")
-        gen_files = len(glob.glob(os.path.join(gen_dir, "*", "*.json.gz")))
+        gen_files = sum(1 for f in glob.glob(os.path.join(gen_dir, "*", "*.json.gz"))
+                        if os.path.getsize(f) > 0)
         gen_total, per = 4096, 0
         m = re.search(r" gen=(\d+) ", text)
         if m:
@@ -578,7 +579,7 @@ function render(s){
   $('#rounds').innerHTML = s.rounds.length ? s.rounds.map(r=>{
     const idx = stages.findIndex(x=>x[0]===r.stage);
     const pct = r.distill_total ? Math.min(100, Math.round(r.distill_step/r.distill_total*100)) : 0;
-    const games = r.gen_files * 128;
+    const games = r.gen_files;
     const genPct = r.gen_total ? Math.min(100, Math.round(games/r.gen_total*100)) : 0;
     const mergePct = r.merge_total ? Math.min(100, Math.round(r.merge_files/r.merge_total*100)) : 0;
     const evalPct = r.eval_total ? Math.min(100, Math.round(r.eval_files/r.eval_total*100)) : 0;
