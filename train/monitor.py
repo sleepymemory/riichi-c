@@ -292,7 +292,21 @@ def collect_bc() -> dict:
                     evs.append(json.loads(ln))
                 except json.JSONDecodeError:
                     pass
+        tot, batch = 0, 0
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                cmd = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode("utf-8", "replace")
+            except OSError:
+                continue
+            if "train.bc" in cmd:
+                m = re.search(r"--total-steps\s+(\d+)", cmd); tot = int(m.group(1)) if m else 0
+                m = re.search(r"--batch\s+(\d+)", cmd); batch = int(m.group(1)) if m else 0
+                break
         out = {"exists": True, "state": st, "split": sp, "points": pts, "evals": evs,
+               "budget_steps": tot or 1_150_000,
+               "budget_samples": (tot or 1_150_000) * (batch or 256),
                "mtime": time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(st_path)))}
     except (OSError, ValueError):
         pass
@@ -349,7 +363,7 @@ INDEX_HTML = r"""<!doctype html>
   *{box-sizing:border-box}
   html{-webkit-text-size-adjust:100%}
   body{
-    margin:0;color:var(--ink);
+    margin:0;color:var(--ink);overflow-x:hidden;
     font:14px/1.6 "Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
     background:
       radial-gradient(1200px 600px at 85% -10%, #fbf4e6 0%, transparent 60%),
@@ -380,7 +394,7 @@ INDEX_HTML = r"""<!doctype html>
 
   /* ---------- layout ---------- */
   .grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px;margin-top:18px}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);min-width:0;
     box-shadow:var(--shadow);padding:18px 20px;min-width:0}
   .span-12{grid-column:span 12}.span-8{grid-column:span 8}.span-6{grid-column:span 6}
   .span-4{grid-column:span 4}.span-3{grid-column:span 3}
@@ -516,10 +530,10 @@ INDEX_HTML = r"""<!doctype html>
   .bc-progress i{display:block;height:100%;width:0;border-radius:99px;
     background:linear-gradient(90deg,#c95d2b,#e0703a,#e8a06a);transition:width .6s}
   .bc-meta{font-size:12px;color:var(--mute);display:flex;gap:14px;flex-wrap:wrap;margin-bottom:14px}
-  .bc-kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
-  .bc-kpi{background:#fffdf7;border:1px solid var(--line);border-radius:14px;padding:10px 12px}
+  .bc-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
+  .bc-kpi{background:#fffdf7;border:1px solid var(--line);border-radius:14px;padding:10px 12px;min-width:0;overflow:hidden}
   .bc-kpi .k{font-size:10.5px;letter-spacing:.08em;color:var(--mute);text-transform:uppercase}
-  .bc-kpi .v{font-size:19px;font-weight:800;margin-top:3px;font-variant-numeric:tabular-nums}
+  .bc-kpi .v{font-size:clamp(15px,4.2vw,19px);font-weight:800;margin-top:3px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .bc-kpi .v small{font-size:11px;font-weight:600;color:var(--mute)}
   .bc-kpi .s{font-size:11px;color:var(--mute)}
   .bc-kpi.hot .v{color:var(--orange-2)} .bc-kpi.good .v{color:var(--green)}
@@ -527,8 +541,10 @@ INDEX_HTML = r"""<!doctype html>
   .bc-chart{background:#fffdf7;border:1px solid var(--line);border-radius:14px;padding:10px 12px;min-width:0}
   .bc-lbl{font-size:11px;color:var(--mute);display:flex;justify-content:space-between;gap:8px}
   .bc-cycles{margin-top:14px}
-  @media (max-width:900px){.bc-kpis{grid-template-columns:repeat(3,1fr)}
+  @media (max-width:900px){.bc-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
     .bc-charts{grid-template-columns:1fr}.bc-title{font-size:21px}}
+  @media (max-width:560px){.bc-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .bc-hero{padding:18px 14px 14px}.bc-meta{gap:8px 12px}}
 </style>
 </head>
 <body>
@@ -623,7 +639,7 @@ INDEX_HTML = r"""<!doctype html>
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const fmt = n => (n>=1000? (n/1000).toFixed(n>=10000?0:1)+'k' : String(n));
+const fmt = n => (n>=1e6? (n/1e6).toFixed(1)+'M' : n>=1000? (n/1000).toFixed(n>=10000?0:1)+'k' : String(n));
 const dur = s => s<60? s+'s' : s<3600? Math.floor(s/60)+'m'+(s%60)+'s' : Math.floor(s/3600)+'h'+Math.floor((s%3600)/60)+'m';
 
 function evalSpark(ev){
@@ -669,31 +685,36 @@ function renderBC(b){
   card.style.display='block';
   const st = b.state||{}, pts = (b.points||[]).filter(p=>typeof p.loss==='number');
   const evs = (b.evals||[]).filter(p=>typeof p.val_acc==='number');
-  const games = st.games||0, perGame = 600, total = Math.max(1, games*perGame);
-  const seen = st.samples||0, pct = Math.min(100, seen/total*100);
+  const SPG = 797;                       // 实测 10 个牌谱的平均样本/局
+  const games = st.games||0;
+  const budget = b.budget_samples || 294400000;   // total_steps × batch
+  const seen = st.samples||0, pct = Math.min(100, seen/budget*100);
+  const gamesSeen = Math.round(seen/SPG), gamesPct = games? Math.min(100, gamesSeen/games*100) : pct;
   const last = pts[pts.length-1]||{}, lastEv = evs[evs.length-1]||{};
   const now = Date.now()/1000;
   const remain = Math.max(0, (st.cycle_start||now) + 7200 - now);
   const mm = String(Math.floor(remain/60)).padStart(2,'0'), ss = String(Math.floor(remain%60)).padStart(2,'0');
   const hours = (st.elapsed||0)/3600;
+  const epoch = games? seen/(games*SPG) : 0;
+  const upd = (st.updated||'').slice(11) || '--';
   $('#bcChip').textContent = `cycle ${st.cycle??0} · step ${fmt(st.step||0)}`;
   $('#bcBar').style.width = pct.toFixed(2)+'%';
-  $('#bcMeta').innerHTML = `<span>已见样本 ${fmt(seen)} / ${fmt(total)}</span>
-    <span>≈ ${fmt(Math.round(seen/perGame))} 局 / ${fmt(games)}</span>
+  $('#bcMeta').innerHTML = `<span>样本 ${fmt(seen)} / ${fmt(budget)}（${pct.toFixed(1)}%）</span>
+    <span>≈ ${fmt(gamesSeen)} 局 / ${fmt(games)}</span>
     <span>已训练 ${hours.toFixed(1)} h</span>
     <span>本 cycle 剩余 ${mm}:${ss}</span>`;
   $('#bcKpis').innerHTML = [
-    ['loss', last.loss?last.loss.toFixed(4):'--', '最近 50 步', 'hot'],
-    ['train acc', last.acc?(last.acc*100).toFixed(2)+'%':'--', '最近 50 步', ''],
+    ['loss', last.loss?last.loss.toFixed(4):'--', `近 50 步 · ${upd}`, 'hot'],
+    ['train acc', last.acc?(last.acc*100).toFixed(2)+'%':'--', '近 50 步', ''],
     ['val acc', lastEv.val_acc?(lastEv.val_acc*100).toFixed(2)+'%':'--', `cycle ${lastEv.cycle??'--'} 末`, 'good'],
     ['吞吐', last.sps?fmt(Math.round(last.sps)):'--', 'samples/s · 单卡', ''],
-    ['进度', pct.toFixed(1)+'%', `${fmt(Math.round(seen/perGame))} 局`, ''],
-    ['epoch', (st.epoch??0)+1, `约 ${(total/Math.max(1,last.sps||6000)/3600).toFixed(1)} h/epoch`, '']
-  ].map(([k,v,s,cls])=>`<div class="bc-kpi ${cls}"><div class="k">${k}</div>
-      <div class="v">${v}</div><div class="s">${s}</div></div>`).join('');
+    ['样本进度', pct.toFixed(1)+'%', `${fmt(gamesSeen)} / ${fmt(games)} 局`, ''],
+    ['epoch', epoch.toFixed(2), `一 epoch ≈ ${(games*SPG/Math.max(1,last.sps||9000)/3600).toFixed(1)} h`, '']
+  ].map(([k,v,sub,cls])=>`<div class="bc-kpi ${cls}"><div class="k">${k}</div>
+      <div class="v">${v}</div><div class="s">${sub}</div></div>`).join('');
   $('#bcLoss').innerHTML = pts.length ? areaChart(pts.slice(-240),'loss','#e0703a') : '<div class="empty">等待数据</div>';
   $('#bcAcc').innerHTML = evs.length ? areaChart(evs.slice(-30),'val_acc','#6f8f5f') : '<div class="empty">第一个 cycle 结束后出点</div>';
-  $('#bcLossLast').textContent = last.loss ? `${last.loss.toFixed(4)} · lr ${(last.lr||0).toExponential(1)}` : '';
+  $('#bcLossLast').textContent = last.loss ? `${last.loss.toFixed(4)} · lr ${(last.lr||0).toExponential(1)} · ${upd}` : '';
   $('#bcAccLast').textContent = lastEv.val_acc ? `${(lastEv.val_acc*100).toFixed(2)}% · step ${fmt(lastEv.step||0)}` : '';
   $('#bcCycles').innerHTML = evs.length ? `<table class="tbl">
     <tr><th>cycle</th><th class="num">step</th><th class="num">样本</th><th class="num">val loss</th><th class="num">val acc</th></tr>` +
