@@ -128,11 +128,15 @@ def running_jobs() -> list:
                 if re.search(pat, cmd):
                     stat = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
                     start = float(stat[19]) / os.sysconf("SC_CLK_TCK")
-                    jobs.append({"pid": int(pid), "kind": label,
+                    jobs.append({"pid": int(pid), "ppid": int(stat[1]), "kind": label,
                                  "elapsed": int(uptime - start), "cmd": cmd[:200]})
                     break
         except (OSError, ValueError, IndexError):
             continue
+    pids = {j["pid"] for j in jobs}
+    jobs = [j for j in jobs if j["ppid"] not in pids]   # 只留主进程，过滤 dataloader worker
+    for j in jobs:
+        j.pop("ppid", None)
     return sorted(jobs, key=lambda j: j["elapsed"], reverse=True)
 
 
