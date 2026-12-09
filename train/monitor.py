@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlparse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 JOB_PATTERNS = [
+    ("bc", r"train[./]bc\b"),
     ("distill", r"train[./]distill"),
     ("dagger-gen", r"train\.rl\.gen"),
     ("rl-cql", r"train\.rl\.train_rl"),
@@ -696,7 +697,7 @@ function renderBC(b){
   const mm = String(Math.floor(remain/60)).padStart(2,'0'), ss = String(Math.floor(remain%60)).padStart(2,'0');
   const hours = (st.elapsed||0)/3600;
   const epoch = games? seen/(games*SPG) : 0;
-  const upd = (st.updated||'').slice(11) || '--';
+  const upd = st.updated ? new Date(st.updated*1000).toTimeString().slice(0,8) : '--';
   $('#bcChip').textContent = `cycle ${st.cycle??0} · step ${fmt(st.step||0)}`;
   $('#bcBar').style.width = pct.toFixed(2)+'%';
   $('#bcMeta').innerHTML = `<span>样本 ${fmt(seen)} / ${fmt(budget)}（${pct.toFixed(1)}%）</span>
@@ -745,7 +746,7 @@ function render(s){
   $('#kDisk').innerHTML = `${s.disk_free_gb}<small>G</small>`;
   $('#kDiskS').textContent = `共 ${s.disk_total_gb}G`;
 
-  renderBC(s.bc);
+  try{ renderBC(s.bc); }catch(e){ console.error(e); $('#bcCard').style.display='none'; }
 
   // jobs
   $('#jobsCount').textContent = s.jobs.length;
