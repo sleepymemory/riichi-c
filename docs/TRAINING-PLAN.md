@@ -161,3 +161,10 @@ cat runs/rl1/metrics.jsonl | tail   # 机器可读
 - **踩坑**：`F.cross_entropy(..., label_smoothing=0.05)` 把平滑质量也分给被 `masked_fill(-1e9)` 的非法动作，单样本损失约 1e6，第一步 loss=2.04e7，触发连续降温。
   修复：改为手动 CE，均匀项只在 `mask=True` 的列上求和（`uni = logp.masked_fill(~mask,0).sum(-1)/n_valid`）。
 - bc_test 验证：loss 0.80、acc 80%、gn 0.55、14.9k samples/s。
+
+### 当前稳定配方（2026-12-09 08:39 起）
+
+- `lr 3e-5` + **masked label smoothing 0.05** + gn-skip 5 + lr 冷却 + `snapshot-min 5` + bf16/compile
+- 已平稳穿过 215k / 229k / 254k 三个历史发散点；step 262k 时 loss 0.793、gn 0.66、skipped 0、cooled 0
+- val（10,240 样本，无 smoothing 口径）：step 157,725 → 78.69% / 0.6499；step 259,914 → **80.03% / 0.6418**
+- 评估命令：`python3 scripts/eval_bc.py --ckpt build/bc_train/last.pt`
