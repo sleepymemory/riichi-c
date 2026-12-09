@@ -26,6 +26,7 @@ JOB_PATTERNS = [
     ("1v3-eval", r"train\.play_vs"),
     ("rh-table", r"rh_table\.py"),
     ("train-round", r"round_.*\.sh"),
+    ("ppo", r"train\.rl\.ppo"),
 ]
 
 DISTILL_RE = re.compile(
@@ -265,12 +266,23 @@ def collect_rounds() -> list:
     return out[:4]
 
 
+def _latest_bc_dir() -> str | None:
+    """自动选最新的 BC run（build/bc_* 里 state.json 最新的那个）。"""
+    cands = []
+    for p in glob.glob(os.path.join(ROOT, "build", "bc_*")):
+        st = os.path.join(p, "state.json")
+        if os.path.isdir(p) and os.path.exists(st):
+            cands.append((os.path.getmtime(st), p))
+    return max(cands)[1] if cands else None
+
+
 def collect_bc() -> dict:
-    """天凤 BC 训练：build/bc_train 下的 state/metrics/val。"""
-    d = os.path.join(ROOT, "build", "bc_train")
+    """天凤 BC 训练：自动取最新的 build/bc_* run。"""
+    d = _latest_bc_dir()
     out = {"exists": False}
-    if not os.path.isdir(d):
+    if not d:
         return out
+    out["name"] = os.path.basename(d)
     try:
         st_path = os.path.join(d, "state.json")
         if not os.path.exists(st_path):
@@ -318,6 +330,41 @@ def collect_bc() -> dict:
     return out
 
 
+def collect_ppo() -> dict:
+    """在线 PPO 训练：build/rl_ppo*/train.jsonl（每 iter 一行）。"""
+    out = {"exists": False}
+    cands = glob.glob(os.path.join(ROOT, "build", "rl_ppo*", "train.jsonl"))
+    if not cands:
+        return out
+    path = max(cands, key=os.path.getmtime)
+    pts = []
+    for ln in _tail_text(path, 2_000_000).splitlines()[-600:]:
+        try:
+            pts.append(json.loads(ln))
+        except json.JSONDecodeError:
+            pass
+    if not pts:
+        return out
+    alive, budget = False, 0
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            cmd = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if "train.rl.ppo" in cmd:
+            alive = True
+            m = re.search(r"--iters\s+(\d+)", cmd)
+            budget = int(m.group(1)) if m else 0
+            break
+    cks = sorted(glob.glob(os.path.join(os.path.dirname(path), "step-*.pt")))
+    return {"exists": True, "name": os.path.basename(os.path.dirname(path)),
+            "points": pts, "alive": alive, "iters_budget": budget,
+            "ckpts": [os.path.basename(c) for c in cks],
+            "mtime": time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(path)))}
+
+
 def state() -> dict:
     distill = [d for d in (parse_distill(p) for p in glob.glob(os.path.join(ROOT, "build", "*.log")))
                if d["points"] or d["evals"]]
@@ -330,6 +377,7 @@ def state() -> dict:
     return {
         "now": time.strftime("%Y-%m-%d %H:%M:%S"),
         "bc": collect_bc(),
+        "ppo": collect_ppo(),
         "jobs": running_jobs(),
         "distills": distill[:6],
         "gen": collect_gen_logs(),
@@ -578,6 +626,23 @@ INDEX_HTML = r"""<!doctype html>
 
   <div class="err" id="err"></div>
 
+  <section class="bc-hero" id="ppoCard" style="display:none">
+    <div class="bc-head">
+      <div>
+        <div class="eyebrow">在线自对弈 · PPO <span class="count" id="ppoChip">--</span></div>
+        <div class="bc-title">策略梯度（KL 锚定 BC）</div>
+      </div>
+      <div class="bc-live"><i class="dot" id="ppoDot"></i>LIVE</div>
+    </div>
+    <div class="bc-progress"><i id="ppoBar"></i></div>
+    <div class="bc-meta" id="ppoMeta">--</div>
+    <div class="bc-kpis" id="ppoKpis"></div>
+    <div class="bc-charts">
+      <div class="bc-chart"><div class="bc-lbl"><span>局末奖励（/3000）</span><span id="ppoRewLast"></span></div><div id="ppoRewChart"></div></div>
+      <div class="bc-chart"><div class="bc-lbl"><span>与 BC 的 KL</span><span id="ppoKlLast"></span></div><div id="ppoKlChart"></div></div>
+    </div>
+  </section>
+
   <section class="bc-hero" id="bcCard" style="display:none">
     <div class="bc-head">
       <div>
@@ -684,6 +749,35 @@ function areaChart(points, key, color, minMax=true){
   </svg>`;
 }
 
+
+function renderPPO(p){
+  const card = $('#ppoCard');
+  if(!p || !p.exists){ if(card) card.style.display='none'; return; }
+  card.style.display='block';
+  const pts = p.points;
+  const last = pts[pts.length-1] || {};
+  $('#ppoChip').textContent = p.alive ? `iter ${last.iter||0}` : '已结束';
+  $('#ppoDot').className = 'dot' + (p.alive ? ' pulse' : ' off');
+  const budget = p.iters_budget || 0;
+  const pct = budget ? Math.min(100, (last.iter||0)/budget*100) : 0;
+  $('#ppoBar').style.width = pct.toFixed(1)+'%';
+  $('#ppoMeta').innerHTML = `<span>步数 <b>${fmt(last.total||0)}</b></span>` +
+    `<span>速度 <b>${last.sps||0}</b>/s</span>` +
+    `<span>checkpoint <b>${p.ckpts.length}</b></span>` +
+    `<span>${esc(p.mtime)}</span>`;
+  $('#ppoKpis').innerHTML = [
+    ['entropy', (last.ent||0).toFixed(3), 'BC ≈ 0.73', ''],
+    ['KL → BC', (last.kl||0).toFixed(4), '早停阈值 0.05', ''],
+    ['v loss', (last.vf||0).toFixed(2), '局末点数 /3000', ''],
+    ['reward', (last.rew||0).toFixed(4), '近 iter 均值', 'hot'],
+  ].map(([k,v,sub,cls])=>`<div class="bc-kpi ${cls}"><div class="k">${k}</div>
+      <div class="v">${v}</div><div class="s">${sub}</div></div>`).join('');
+  $('#ppoRewLast').textContent = (last.rew||0).toFixed(4);
+  $('#ppoKlLast').textContent = (last.kl||0).toFixed(4);
+  $('#ppoRewChart').innerHTML = areaChart(pts.map(x=>({step:x.total||0, rew:x.rew||0})), 'rew', '#b4552d');
+  $('#ppoKlChart').innerHTML = areaChart(pts.map(x=>({step:x.total||0, kl:x.kl||0})), 'kl', '#6f8f5f');
+}
+
 function renderBC(b){
   const card = $('#bcCard');
   if(!b || !b.exists){ card.style.display='none'; return; }
@@ -750,6 +844,7 @@ function render(s){
   $('#kDisk').innerHTML = `${s.disk_free_gb}<small>G</small>`;
   $('#kDiskS').textContent = `共 ${s.disk_total_gb}G`;
 
+  try{ renderPPO(s.ppo); }catch(e){ console.error(e); if($('#ppoCard')) $('#ppoCard').style.display='none'; }
   try{ renderBC(s.bc); }catch(e){ console.error(e); $('#bcCard').style.display='none'; }
 
   // jobs

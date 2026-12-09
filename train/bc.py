@@ -243,6 +243,7 @@ def main() -> int:
     ap.add_argument("--wd", type=float, default=0.01)
     ap.add_argument("--warmup", type=int, default=2000)
     ap.add_argument("--total-steps", type=int, default=1_048_576)
+    ap.add_argument("--stop-step", type=int, default=0, help="到达该 step 后正常退出（0=不设）")
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--buffer", type=int, default=4096)
     ap.add_argument("--cycle-hours", type=float, default=2.0)
@@ -251,6 +252,8 @@ def main() -> int:
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--fp32", action="store_true", help="关闭 bf16 autocast（稳定性优先）")
     ap.add_argument("--label-smoothing", type=float, default=0.0)
+    ap.add_argument("--focal-gamma", type=float, default=0.0,
+                    help="难例加权：逐样本 CE 乘 (1-p)^gamma 后按权重均值归一（0=关闭）")
     ap.add_argument("--clip", type=float, default=1.0)
     ap.add_argument("--aux-weight", type=float, default=0.1)
     ap.add_argument("--gn-skip", type=float, default=8.0, help="梯度范数超过该值则跳过该步")
@@ -372,6 +375,8 @@ def main() -> int:
           f"workers={a.workers} cycle={a.cycle_hours}h", flush=True)
     write_state()
     for batch in train_dl:
+        if a.stop_step and step >= a.stop_step:
+            break
         obs = batch["obs"].to(device, non_blocking=True)
         mask = batch["mask"].to(device, non_blocking=True)
         label = batch["label"].to(device, non_blocking=True)
@@ -386,17 +391,27 @@ def main() -> int:
         logits = q.masked_fill(~mask, -1e9)
         logp = F.log_softmax(logits, -1)
         ce = -logp.gather(1, label[:, None]).squeeze(1)
+        ce_raw = ce
         if a.label_smoothing > 0:
             # 只在合法动作内做平滑：均匀项也只覆盖 mask=True 的列
             n_valid = mask.sum(-1).float().clamp_min(1.0)
             uni = logp.masked_fill(~mask, 0.0).sum(-1) / n_valid
             ce = (1.0 - a.label_smoothing) * ce - a.label_smoothing * uni
+        if a.focal_gamma > 0:
+            # 难例加权：模型对标签越没把握（CE 越大），权重越高；按批内均值归一，保持 loss 量级
+            with torch.no_grad():
+                p = torch.exp(-ce_raw.detach()).clamp(0.0, 1.0)
+                w = (1.0 - p).pow(a.focal_gamma)
+                w = w / w.mean().clamp_min(1e-6)
+            ce = ce * w
         loss = ce.mean() + a.aux_weight * F.cross_entropy(aux.float(), rank)
         loss.backward()
         gn = torch.nn.utils.clip_grad_norm_(model.parameters(), a.clip)
         gn_last = float(gn)
         lv = loss.item()
-        bad_streak = bad_streak + 1 if lv > a.cool_loss else 0
+        # 只在 warmup 之后、且确实出现异常高 loss 时才冷却；
+        # 冷启动阶段 loss≈2.0 属正常，不应触发（曾导致 lr 被压到 1/20）
+        bad_streak = bad_streak + 1 if (lv > a.cool_loss and step > a.warmup) else 0
         if bad_streak >= 3 and lr_scale > 0.05:
             # 连续 3 步 loss 异常抬高：lr 减半，避免进入恶性循环
             lr_scale = max(0.05, lr_scale * a.cool_factor)
