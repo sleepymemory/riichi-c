@@ -114,14 +114,17 @@ def main() -> int:
 
     obs_h = {1: 938, 2: 942, 3: 934, 4: 1012}[args.version]
     cfg = {"d": 288, "layers": 9, "heads": 4, "ff": 1152}
-    model = TransformerQ(obs_h=obs_h, **cfg).to(device)
-    step = 0
+    ck = None
     if args.init:
         ck = torch.load(args.init, map_location="cpu", weights_only=False)
-        model.load_state_dict(ck["model"])
         cfg = dict(ck.get("config") or cfg)
+    obs_h = int(cfg.pop("obs_h", obs_h))
+    model = TransformerQ(obs_h=obs_h, **cfg).to(device)
+    step = 0
+    if ck is not None:
+        model.load_state_dict(ck["model"])
         step = int(ck.get("step", 0))
-        print(f"init from {args.init} @ step {step} cfg={cfg}", flush=True)
+        print(f"init from {args.init} @ step {step} cfg={cfg} obs_h={obs_h}", flush=True)
     print(f"model params={model.n_params()/1e6:.3f}M", flush=True)
 
     ref = None
