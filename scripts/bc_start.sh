@@ -22,8 +22,8 @@ fi
 
 nohup setsid python3 -m train.bc \
   --out "$OUT" --resume "$RESUME" \
-  --lr 8e-5 --total-steps 1150000 --compile \
-  --workers 12 --buffer 4096 --cycle-hours 2 --snapshot-min 30 \
+  --lr 4e-5 --total-steps 1150000 --compile \
+  --workers 12 --buffer 4096 --cycle-hours 2 --snapshot-min 10 \
   --aux-weight 0.1 --gn-skip 8 --cool-loss 1.5 \
   "$@" >> build/bc_train.log 2>&1 < /dev/null &
 sleep 8

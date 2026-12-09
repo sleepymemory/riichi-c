@@ -26,6 +26,7 @@ import os
 import random
 import sys
 import time
+from contextlib import nullcontext
 from typing import Iterator, List, Sequence
 
 import numpy as np
@@ -191,7 +192,8 @@ def make_split(index: str, out_dir: str, train_games: int, val_games: int,
 
 
 @torch.no_grad()
-def validate(model, loader, device, max_batches: int = 40, aux_w: float = 0.2) -> dict:
+def validate(model, loader, device, max_batches: int = 40, aux_w: float = 0.2,
+             fp32: bool = False) -> dict:
     model.eval()
     loss_sum = acc = total = 0
     for bi, batch in enumerate(loader):
@@ -201,7 +203,7 @@ def validate(model, loader, device, max_batches: int = 40, aux_w: float = 0.2) -
         mask = batch["mask"].to(device, non_blocking=True)
         label = batch["label"].to(device, non_blocking=True)
         rank = batch["rank"].to(device, non_blocking=True)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with (nullcontext() if fp32 else torch.autocast("cuda", dtype=torch.bfloat16)):
             q, aux = model(obs, return_aux=True)
         q = q.float()
         logits = q.masked_fill(~mask, -1e9)
@@ -247,6 +249,9 @@ def main() -> int:
     ap.add_argument("--snapshot-min", type=float, default=30.0)
     ap.add_argument("--val-batches", type=int, default=40)
     ap.add_argument("--compile", action="store_true")
+    ap.add_argument("--fp32", action="store_true", help="关闭 bf16 autocast（稳定性优先）")
+    ap.add_argument("--label-smoothing", type=float, default=0.0)
+    ap.add_argument("--clip", type=float, default=1.0)
     ap.add_argument("--aux-weight", type=float, default=0.1)
     ap.add_argument("--gn-skip", type=float, default=8.0, help="梯度范数超过该值则跳过该步")
     ap.add_argument("--cool-loss", type=float, default=1.5, help="loss 超过该值触发 lr 冷却")
@@ -316,6 +321,7 @@ def main() -> int:
     skipped = 0
     cooled = 0
     bad_streak = 0
+    spike_saved = False
     lr_scale = float(ck.get("lr_scale", 1.0)) if a.resume else 1.0
     gn_last = 0.0
     t_last = time.time()
@@ -347,7 +353,7 @@ def main() -> int:
 
     def do_cycle_end():
         nonlocal cycle, cycle_start, last_snap
-        ev = validate(model, val_dl, device, a.val_batches, a.aux_weight)
+        ev = validate(model, val_dl, device, a.val_batches, a.aux_weight, a.fp32)
         ev.update({"cycle": cycle, "step": step, "samples": samples,
                    "elapsed": time.time() - started + elapsed_prior})
         vals.write(json.dumps(ev) + "\n"); vals.flush()
@@ -374,13 +380,20 @@ def main() -> int:
         for g in opt.param_groups:
             g["lr"] = lr
         opt.zero_grad(set_to_none=True)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with (nullcontext() if a.fp32 else torch.autocast("cuda", dtype=torch.bfloat16)):
             q, aux = model(obs, return_aux=True)
         q = q.float()
         logits = q.masked_fill(~mask, -1e9)
-        loss = F.cross_entropy(logits, label) + a.aux_weight * F.cross_entropy(aux.float(), rank)
+        logp = F.log_softmax(logits, -1)
+        ce = -logp.gather(1, label[:, None]).squeeze(1)
+        if a.label_smoothing > 0:
+            # 只在合法动作内做平滑：均匀项也只覆盖 mask=True 的列
+            n_valid = mask.sum(-1).float().clamp_min(1.0)
+            uni = logp.masked_fill(~mask, 0.0).sum(-1) / n_valid
+            ce = (1.0 - a.label_smoothing) * ce - a.label_smoothing * uni
+        loss = ce.mean() + a.aux_weight * F.cross_entropy(aux.float(), rank)
         loss.backward()
-        gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        gn = torch.nn.utils.clip_grad_norm_(model.parameters(), a.clip)
         gn_last = float(gn)
         lv = loss.item()
         bad_streak = bad_streak + 1 if lv > a.cool_loss else 0
@@ -389,6 +402,9 @@ def main() -> int:
             lr_scale = max(0.05, lr_scale * a.cool_factor)
             cooled += 1
             bad_streak = 0
+        if lv > 2.0 and not spike_saved:
+            save_ckpt('spike.pt')
+            spike_saved = True
         if not math.isfinite(gn_last) or gn_last > a.gn_skip:
             # 发散保护：跳过这一步，不让坏梯度污染权重
             opt.zero_grad(set_to_none=True)

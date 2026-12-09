@@ -153,3 +153,11 @@ cat runs/rl1/metrics.jsonl | tail   # 机器可读
   - `--compile`（reduce-overhead）+ `drop_last=True`。
 - 实测吞吐 14.5k samples/s（原 11k，+31%）；resume 后 loss 0.63、gn 0.8。
 - 重启脚本：`bash scripts/bc_start.sh`（会自动查重、resume last.pt；可加 `--lr 4e-5` 等额外参数）。
+
+### 2026-12-09 08:30 第三次发散与 label smoothing 事故
+
+- lr 4e-5 那轮平稳穿过 211k/217k，但在 **254k** 又抬头（loss 0.65→1.5，acc 79%→72%，gn 4.5），说明不是单一数据段，更像“loss 压到 0.62 后对噪声标签过度自信”。
+- 处置：kill 保住 last.pt=157,725；改用 lr 3e-5 + label smoothing 0.05 + snapshot 5 分钟。
+- **踩坑**：`F.cross_entropy(..., label_smoothing=0.05)` 把平滑质量也分给被 `masked_fill(-1e9)` 的非法动作，单样本损失约 1e6，第一步 loss=2.04e7，触发连续降温。
+  修复：改为手动 CE，均匀项只在 `mask=True` 的列上求和（`uni = logp.masked_fill(~mask,0).sum(-1)/n_valid`）。
+- bc_test 验证：loss 0.80、acc 80%、gn 0.55、14.9k samples/s。
