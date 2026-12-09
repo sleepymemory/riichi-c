@@ -632,7 +632,7 @@ INDEX_HTML = r"""<!doctype html>
         <div class="eyebrow">在线自对弈 · PPO <span class="count" id="ppoChip">--</span></div>
         <div class="bc-title">策略梯度（KL 锚定 BC）</div>
       </div>
-      <div class="bc-live"><i class="dot" id="ppoDot"></i>LIVE</div>
+      <div class="bc-live"><i class="dot" id="ppoDot"></i><span id="ppoLiveText">LIVE</span></div>
     </div>
     <div class="bc-progress"><i id="ppoBar"></i></div>
     <div class="bc-meta" id="ppoMeta">--</div>
@@ -649,7 +649,7 @@ INDEX_HTML = r"""<!doctype html>
         <div class="eyebrow">天凤 BC · 从零训练 <span class="count" id="bcChip">--</span></div>
         <div class="bc-title">人类牌谱行为克隆</div>
       </div>
-      <div class="bc-live"><i class="dot" id="bcDot"></i>LIVE</div>
+      <div class="bc-live"><i class="dot" id="bcDot"></i><span id="bcLiveText">LIVE</span></div>
     </div>
     <div class="bc-progress"><i id="bcBar"></i></div>
     <div class="bc-meta" id="bcMeta">--</div>
@@ -757,6 +757,7 @@ function renderPPO(p){
   const pts = p.points;
   const last = pts[pts.length-1] || {};
   $('#ppoChip').textContent = p.alive ? `iter ${last.iter||0}` : '已结束';
+  if($('#ppoLiveText')) $('#ppoLiveText').textContent = p.alive ? 'LIVE' : '已结束';
   $('#ppoDot').className = 'dot' + (p.alive ? ' pulse' : ' off');
   const budget = p.iters_budget || 0;
   const pct = budget ? Math.min(100, (last.iter||0)/budget*100) : 0;
@@ -796,6 +797,8 @@ function renderBC(b){
   const hours = (st.elapsed||0)/3600;
   const epoch = games? seen/(games*SPG) : 0;
   const upd = st.updated ? new Date(st.updated*1000).toTimeString().slice(0,8) : '--';
+  const fresh = (Date.now()/1000 - (st.updated||0)) < 600;
+  if($('#bcLiveText')) $('#bcLiveText').textContent = fresh ? 'LIVE' : '已停止';
   $('#bcChip').textContent = `cycle ${st.cycle??0} · step ${fmt(st.step||0)}`;
   $('#bcBar').style.width = pct.toFixed(2)+'%';
   $('#bcMeta').innerHTML = `<span>样本 ${fmt(seen)} / ${fmt(budget)}（${pct.toFixed(1)}%）</span>
@@ -846,6 +849,10 @@ function render(s){
 
   try{ renderPPO(s.ppo); }catch(e){ console.error(e); if($('#ppoCard')) $('#ppoCard').style.display='none'; }
   try{ renderBC(s.bc); }catch(e){ console.error(e); $('#bcCard').style.display='none'; }
+  // BC 在跑时置顶，PPO 历史卡放后面
+  if(s.bc && s.bc.exists){ const bc=$('#bcCard'), ppo=$('#ppoCard');
+    if(bc && ppo && ppo.parentNode){ ppo.parentNode.insertBefore(bc, ppo); }
+  }
 
   // jobs
   $('#jobsCount').textContent = s.jobs.length;
