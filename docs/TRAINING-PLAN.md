@@ -168,3 +168,5 @@ cat runs/rl1/metrics.jsonl | tail   # 机器可读
 - 已平稳穿过 215k / 229k / 254k 三个历史发散点；step 262k 时 loss 0.793、gn 0.66、skipped 0、cooled 0
 - val（10,240 样本，无 smoothing 口径）：step 157,725 → 78.69%/0.6499；259,914 → 80.03%/0.6418；**343,754 → 80.39%/0.6386**
 - 评估命令：`python3 scripts/eval_bc.py --ckpt build/bc_train/last.pt`
+
+- 2026-12-09 09:48：BC step 350k，500 局 1v3 vs v3 老师 **avg_rank 2.502 / avg_pt -1.4**（rankings [129,123,116,132]），与 100 局的 2.510 一致；对照老师 2.500、蒸馏学生 2.545。
