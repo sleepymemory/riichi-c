@@ -19,7 +19,7 @@ ts() { date '+%F %T'; }
 echo "[$(ts)] serve_forever 启动" >>"$LOG"
 while true; do
   # 1) 监控进程自愈
-  if ! curl -sf --noproxy '*' -m 3 -o /dev/null http://127.0.0.1:3081/api/state; then
+  if ! curl -sf --noproxy "*" -m 15 -o /dev/null http://127.0.0.1:3081/api/state; then
     echo "[$(ts)] monitor 无响应，重启" >>"$LOG"
     bash "$ROOT/scripts/monitor.sh" stop  >/dev/null 2>&1
     bash "$ROOT/scripts/monitor.sh" start >/dev/null 2>&1
