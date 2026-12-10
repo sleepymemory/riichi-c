@@ -75,7 +75,8 @@ def final_ranks(events: Sequence[dict]) -> List[int]:
     return ranks
 
 
-def replay_file(path: str, version: int) -> Iterator[dict]:
+def replay_file(path: str, version: int, filter_rank: int = 3,
+                rank_weights: Sequence[float] | None = None) -> Iterator[dict]:
     events = read_events(path)
     ranks = final_ranks(events)
     name = os.path.basename(path)
@@ -88,6 +89,8 @@ def replay_file(path: str, version: int) -> Iterator[dict]:
         for s in range(4):
             ps[s].update(line)
         for s in range(4):
+            if ranks[s] > filter_rank:
+                continue
             cans = ps[s].last_cans
             if not cans_active(cans):
                 continue
@@ -97,6 +100,7 @@ def replay_file(path: str, version: int) -> Iterator[dict]:
                 "mask": np.array(mask, dtype=bool, copy=True),
                 "seat": s,
                 "rank": ranks[s],
+                "weight": float(rank_weights[ranks[s]]) if rank_weights else 1.0,
                 "game": name,
                 "ev": i,
             }
@@ -111,6 +115,8 @@ class ReplayDataset(IterableDataset):
         shuffle_files: bool = True,
         buffer: int = 4096,
         limit_games: int | None = None,
+        rank_weights: Sequence[float] | None = None,
+        filter_rank: int = 3,
     ):
         super().__init__()
         self.paths = list(paths)
@@ -119,6 +125,8 @@ class ReplayDataset(IterableDataset):
         self.shuffle_files = shuffle_files
         self.buffer = buffer
         self.limit_games = limit_games
+        self.rank_weights = rank_weights
+        self.filter_rank = filter_rank
         self.epoch = 0
 
     def set_epoch(self, epoch: int):
@@ -137,7 +145,7 @@ class ReplayDataset(IterableDataset):
 
         buf: List[dict] = []
         for path in files:
-            for sample in replay_file(path, self.version):
+            for sample in replay_file(path, self.version, self.filter_rank, self.rank_weights):
                 if self.buffer <= 1:
                     yield sample
                     continue

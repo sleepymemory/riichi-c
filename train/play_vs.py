@@ -54,7 +54,11 @@ class OnnxEngine:
         self.is_oracle = False
         self.enable_quick_eval = False
         self.enable_rule_based_agari_guard = True
-        self.sess = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = int(os.environ.get("ORT_THREADS", "2"))
+        so.inter_op_num_threads = 1
+        self.sess = ort.InferenceSession(path, sess_options=so,
+                                         providers=["CPUExecutionProvider"])
         inputs = self.sess.get_inputs()
         self._in = inputs[0].name
         self._mask_in = inputs[1].name if len(inputs) > 1 else None
@@ -93,7 +97,11 @@ class EnsembleOnnxEngine:
         self.is_oracle = False
         self.enable_quick_eval = False
         self.enable_rule_based_agari_guard = True
-        self.sess = [ort.InferenceSession(p, providers=["CPUExecutionProvider"]) for p in paths]
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = int(os.environ.get("ORT_THREADS", "2"))
+        so.inter_op_num_threads = 1
+        self.sess = [ort.InferenceSession(p, sess_options=so,
+                                          providers=["CPUExecutionProvider"]) for p in paths]
         self._in = [s.get_inputs()[0].name for s in self.sess]
         self._mask_in = [s.get_inputs()[1].name if len(s.get_inputs()) > 1 else None
                          for s in self.sess]

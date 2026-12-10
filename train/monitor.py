@@ -267,9 +267,9 @@ def collect_rounds() -> list:
 
 
 def _latest_bc_dir() -> str | None:
-    """自动选最新的 BC run（build/bc_* 里 state.json 最新的那个）。"""
+    """自动选最新的 BC/实验 run（build/bc_* / build/arm_* 里 state.json 最新的那个）。"""
     cands = []
-    for p in glob.glob(os.path.join(ROOT, "build", "bc_*")):
+    for p in glob.glob(os.path.join(ROOT, "build", "bc_*")) +              glob.glob(os.path.join(ROOT, "build", "arm_*")):
         st = os.path.join(p, "state.json")
         if os.path.isdir(p) and os.path.exists(st):
             cands.append((os.path.getmtime(st), p))

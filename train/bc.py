@@ -88,9 +88,27 @@ def find_label(events: Sequence[dict], i: int, seat: int) -> int:
     return ACT_PASS
 
 
-def replay_bc(path: str, version: int) -> Iterator[dict]:
+def final_scores(events: Sequence[dict]) -> List[int]:
+    scores = [25000] * 4
+    for ev in events:
+        t = ev.get("type")
+        if t == "end_game":
+            s = ev.get("scores")
+            if s and len(s) == 4:
+                scores = [int(x) for x in s]
+        elif t in ("hora", "ryukyoku"):
+            d = ev.get("deltas")
+            if d and len(d) == 4:
+                scores = [a + int(x) for a, x in zip(scores, d)]
+    return scores
+
+
+def replay_bc(path: str, version: int, filter_rank: int = 3,
+              rank_weights: Sequence[float] | None = None,
+              point_beta: float = 0.0) -> Iterator[dict]:
     events = read_events(path)
     ranks = final_ranks(events)
+    scores = final_scores(events) if point_beta > 0 else None
     name = os.path.basename(path)
     ps = [libriichi.state.PlayerState(s) for s in range(4)]
     for i, ev in enumerate(events):
@@ -101,6 +119,8 @@ def replay_bc(path: str, version: int) -> Iterator[dict]:
         for s in range(4):
             ps[s].update(line)
         for s in range(4):
+            if ranks[s] > filter_rank:
+                continue
             cans = ps[s].last_cans
             if not cans_active(cans):
                 continue
@@ -116,19 +136,28 @@ def replay_bc(path: str, version: int) -> Iterator[dict]:
                 "mask": m,
                 "label": np.int64(label),
                 "rank": np.int64(ranks[s]),
+                "weight": np.float32(
+                    rank_weights[ranks[s]] if rank_weights else
+                    (math.exp(max(-3.0, min(3.0, (scores[s] - 25000) / 1000.0 / point_beta)))
+                     if point_beta > 0 else 1.0)),
                 "game": name,
             }
 
 
 class BCDataset(IterableDataset):
     def __init__(self, paths: Sequence[str], version: int = 3, seed: int = 0,
-                 buffer: int = 4096, limit_games: int | None = None):
+                 buffer: int = 4096, limit_games: int | None = None,
+                 rank_weights: Sequence[float] | None = None, filter_rank: int = 3,
+                 point_beta: float = 0.0):
         super().__init__()
         self.paths = list(paths)
         self.version = version
         self.seed = seed
         self.buffer = buffer
         self.limit_games = limit_games
+        self.rank_weights = rank_weights
+        self.filter_rank = filter_rank
+        self.point_beta = point_beta
         self.epoch = 0
         self.games_seen = 0
 
@@ -146,7 +175,8 @@ class BCDataset(IterableDataset):
             files = files[: self.limit_games]
         buf: List[dict] = []
         for path in files:
-            for smp in replay_bc(path, self.version):
+            for smp in replay_bc(path, self.version, self.filter_rank, self.rank_weights,
+                                 self.point_beta):
                 if self.buffer <= 1:
                     yield smp
                     continue
@@ -256,6 +286,12 @@ def main() -> int:
                     help="难例加权：逐样本 CE 乘 (1-p)^gamma 后按权重均值归一（0=关闭）")
     ap.add_argument("--clip", type=float, default=1.0)
     ap.add_argument("--aux-weight", type=float, default=0.1)
+    ap.add_argument("--rank-weights", type=str, default="",
+                   help="按终局顺位给样本加权，逗号分隔 4 个数（1 位→4 位），空=不加权")
+    ap.add_argument("--point-beta", type=float, default=0.0,
+                   help="按终局点数加权：w=exp(clip((score-25000)/1000/beta,-3,3))，0=关闭")
+    ap.add_argument("--filter-rank", type=int, default=3,
+                   help="只用终局顺位 <= 它的样本训练（0=只用第一名，3=全部）")
     ap.add_argument("--gn-skip", type=float, default=8.0, help="梯度范数超过该值则跳过该步")
     ap.add_argument("--cool-loss", type=float, default=1.5, help="loss 超过该值触发 lr 冷却")
     ap.add_argument("--cool-factor", type=float, default=0.5)
@@ -298,7 +334,14 @@ def main() -> int:
         print(f"resumed {a.resume} step={start_step} cycle={start_cycle} samples={start_samples}", flush=True)
     cfg = {"obs_h": obs_h, "d": a.d, "heads": a.heads, "layers": a.layers, "ff": a.ff}
 
-    train_ds = BCDataset(split["train"], version=a.version, seed=a.seed, buffer=a.buffer)
+    rw = None
+    if a.rank_weights.strip():
+        rw = tuple(float(x) for x in a.rank_weights.split(","))
+        if len(rw) != 4:
+            raise SystemExit("--rank-weights 需要 4 个数，如 1,0.7,0.35,0.15")
+    train_ds = BCDataset(split["train"], version=a.version, seed=a.seed, buffer=a.buffer,
+                         rank_weights=rw, filter_rank=a.filter_rank,
+                         point_beta=a.point_beta)
     train_dl = DataLoader(train_ds, batch_size=a.batch, num_workers=a.workers,
                           pin_memory=True, prefetch_factor=4, persistent_workers=True,
                           drop_last=True)
@@ -404,7 +447,8 @@ def main() -> int:
                 w = (1.0 - p).pow(a.focal_gamma)
                 w = w / w.mean().clamp_min(1e-6)
             ce = ce * w
-        loss = ce.mean() + a.aux_weight * F.cross_entropy(aux.float(), rank)
+        w = batch["weight"].to(device, non_blocking=True)
+        loss = (ce * w).sum() / w.sum().clamp_min(1e-6) + a.aux_weight * F.cross_entropy(aux.float(), rank)
         loss.backward()
         gn = torch.nn.utils.clip_grad_norm_(model.parameters(), a.clip)
         gn_last = float(gn)
