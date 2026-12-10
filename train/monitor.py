@@ -293,6 +293,10 @@ def collect_bc() -> dict:
         if os.path.exists(os.path.join(d, "split.json")):
             with open(os.path.join(d, "split.json")) as f:
                 sp = json.load(f)
+        meta = {}
+        if os.path.exists(os.path.join(d, "run_meta.json")):
+            with open(os.path.join(d, "run_meta.json")) as f:
+                meta = json.load(f)
         pts = []
         mp = os.path.join(d, "metrics.jsonl")
         if os.path.exists(mp):
@@ -322,7 +326,7 @@ def collect_bc() -> dict:
                 m = re.search(r"--batch\s+(\d+)", cmd); batch = int(m.group(1)) if m else 0
                 break
         out = {"exists": True, "name": os.path.basename(d), "state": st, "split": sp,
-               "points": pts[-800:], "evals": evs,
+               "meta": meta, "points": pts[-800:], "evals": evs,
                "budget_steps": tot or 1_150_000,
                "budget_samples": (tot or 1_150_000) * (batch or 256),
                "mtime": time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(st_path)))}
@@ -647,7 +651,7 @@ INDEX_HTML = r"""<!doctype html>
   <section class="bc-hero" id="bcCard" style="display:none">
     <div class="bc-head">
       <div>
-        <div class="eyebrow">天凤 BC · 人类牌谱克隆 <span class="count" id="bcChip">--</span></div>
+        <div class="eyebrow"><span id="bcTitle">天凤 BC · 人类牌谱克隆</span> <span class="count" id="bcChip">--</span></div>
         <div class="bc-title">人类牌谱行为克隆</div>
       </div>
       <div class="bc-live"><i class="dot" id="bcDot"></i><span id="bcLiveText">LIVE</span></div>
@@ -798,6 +802,14 @@ function renderBC(b){
   const hours = (st.elapsed||0)/3600;
   const epoch = games? seen/(games*SPG) : 0;
   const totalSteps = b.budget_steps || 0;
+  const meta = b.meta || {};
+  const epochs = Math.max(1, meta.epochs || 1);
+  const spe = epochs > 1 && totalSteps ? totalSteps / epochs : Math.max(1, totalSteps);
+  const epIdx = Math.min(epochs, Math.floor((st.step||0) / spe) + 1);
+  const inEp = spe ? Math.min(1, ((st.step||0) % spe) / spe) : 0;
+  if($('#bcTitle')) $('#bcTitle').textContent = epochs > 1
+      ? `天凤 BC · 人类牌谱克隆 · 第 ${epIdx}/${epochs} 个 epoch`
+      : '天凤 BC · 人类牌谱克隆';
   const spsNow = last.sps || 9000;
   const left = Math.max(0, totalSteps - (st.step||0));
   const etaSec = left * 128 / Math.max(1, spsNow);
@@ -805,11 +817,12 @@ function renderBC(b){
   const upd = st.updated ? new Date(st.updated*1000).toTimeString().slice(0,8) : '--';
   const fresh = (Date.now()/1000 - (st.updated||0)) < 600;
   if($('#bcLiveText')) $('#bcLiveText').textContent = fresh ? 'LIVE' : '已停止';
-  $('#bcChip').textContent = `${b.name||'bc'} · epoch ${epoch.toFixed(2)} · step ${fmt(st.step||0)}`;
+  $('#bcChip').textContent = `${b.name||'bc'} · 第 ${epIdx}/${epochs} 个 epoch · step ${fmt(st.step||0)}`;
   $('#bcBar').style.width = pct.toFixed(2)+'%';
   $('#bcMeta').innerHTML = `<span>样本 ${fmt(seen)} / ${fmt(budget)}（${pct.toFixed(1)}%）</span>
     <span>≈ ${fmt(gamesSeen)} 局 / ${fmt(games)}</span>
     <span>总步数 ${fmt(st.step||0)} / ${fmt(totalSteps)}（${totalSteps?((st.step||0)/totalSteps*100).toFixed(1):'--'}%）</span>
+    ${meta.init_step?`<span>起始 step ${fmt(meta.init_step)}（续训自 ${meta.init_ckpt||''}）</span>`:''}
     <span>${left>0?`预计还需 ${etaH}h${String(etaM).padStart(2,'0')}m`:'已到目标步数'}</span>`;
   $('#bcKpis').innerHTML = [
     ['loss', last.loss?last.loss.toFixed(4):'--', `近 50 步 · ${upd}`, 'hot'],
