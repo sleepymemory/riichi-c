@@ -75,7 +75,7 @@ the 46-dim legal mask. Action ids, observation rows and the C ABI are written do
 ```bash
 python3 release/example_onnx.py release/riichi_bc_weighted_v3.onnx
 ./build/selfplay --model release/riichi_bc_weighted_v3.onnx --games 4 --policy onnx \
-  --nonce 0 --key 0
+  --nonce 0 --key 0 --out /tmp/game.json.gz
 ```
 
 Integrating with Tenhou / Mahjong Soul (and the real ban/ToS risk): [docs/INTEGRATION.md](docs/INTEGRATION.md).

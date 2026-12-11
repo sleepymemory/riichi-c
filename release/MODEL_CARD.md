@@ -62,6 +62,8 @@ No BatchNorm, no recurrent state, fully stateless per decision — safe for batc
 - v4 network requires SP (single-player) expected-value tables at inference — the C library
   computes them (`src/sp.c`, `data/uradora.raw`); a bare ONNX runner must supply the 78 extra
   rows itself, or use the v3 network.
+  With the bundled tools: `./build/selfplay --model release/riichi_dagger_v4.onnx
+  --obs-version 4 --nonce 0 --key 0 --out /tmp/g.json.gz`.
 - No riichi-declaration probability calibration; kan decisions are the weakest class
   (~1% of samples).
 - Not tested against human players; strength is measured only against Mortal-family bots.
