@@ -91,3 +91,25 @@
 
 如果之后要做天凤/雀魂桥接，最小改动是：**复用 `rp_ps_update` + `rp_ps_encode_obs`，把 mjai 事件源从文件换成 socket**；
 雀魂代理侧可以直接借用 Akagi 的 mjai 桥（它输出的就是 mjai JSON），我们只负责模型推理那一段。
+
+## 7. 现成的截图 / 浏览器扩展项目（2026-12 核查）
+
+| 项目 | 形态 | 能拿到什么 | 能否喂我们的模型 |
+|---|---|---|---|
+| [MuYangv/mahjong-sight](https://github.com/MuYangv/mahjong-sight) | Windows 截图 + 牌面分类（`krmin/mahjong_soul_vision`） | **只有自家手牌 + 右侧副露**；给向听/有效进张建议 | 不够：缺牌河、宝牌、点数、立直、剩余壁牌 |
+| [PaoPao1021/mahjong-jev-advisor](https://github.com/PaoPao1021/mahjong-jev-advisor) | 只读浏览器扩展（网页版）+ 实验性截图；PySide6 桌面顾问 | **完整公开局面**（手牌/牌河/副露/局况） | 可以：把它的“在线模型”调用换成我们的 ONNX 即可；需要自己写桥 |
+| [MahjongSoul-Vision-Advisor](https://github.com/guangjiaohuoqiubumingzhong/MahjongSoul-Vision-Advisor) | 视觉识别 + 悬浮建议 | 手牌/场面（视版本） | 需按它的输出重新拼 obs |
+| [cvmaj](https://github.com/yangruihan/cvmaj) | 纯视觉**自动打牌** | 全桌 + 自动点击 | 不建议：自动代打，风险最高 |
+| `krmin/mahjong_vision`（HF） | 牌面分类模型 | 单张牌识别 | 可当 CV 组件 |
+
+**“只给建议、人来点”的风险定位**：
+
+- 技术面：服务器只看得到你的人类点击，没有协议注入、没有异常时延，**被检测的概率明显低于自动代打**；
+  但浏览器扩展会注入页面脚本，客户端侧并非绝对不可见；平台仍可依用户协议处置。
+- 协议面：仍然是“使用第三方辅助工具”，违反用户协议；后果从警告到封号，取决于平台执法力度。
+- 法律面：个人自用主要是违约/封号风险；**分发、售卖**才可能触及更重的责任。
+- 实操边界：小号、不直播/不录屏带悬浮层、不自动化、不传播，风险相对可控但**不为零**。
+
+对我们的模型，最省事的“建议型”接入是 **jev-advisor 的浏览器扩展路线**：它已经能给出完整局面，
+把它的决策调用替换成本地 ONNX（输入 934/1012×34 + 46 掩码）即可；截图路线要先补齐全桌识别，
+工程量比代理/扩展大得多。
