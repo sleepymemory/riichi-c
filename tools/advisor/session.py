@@ -37,9 +37,10 @@ def next_index(session: Path) -> int:
 
 
 def save_frame(session: Path, idx: int, image_bytes: bytes, auto: dict | None = None,
-               extra: dict | None = None) -> None:
+               extra: dict | None = None, ts: float | None = None) -> None:
     image_path(session, idx).write_bytes(image_bytes)
-    payload = {"frame": idx, "ts": time.time(), "auto": auto, "label": None}
+    payload = {"frame": idx, "ts": float(ts if ts is not None else time.time()),
+               "auto": auto, "label": None}
     payload.update(extra or {})
     sidecar_path(session, idx).write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
 

@@ -26,7 +26,32 @@ python3 -m tools.advisor.review --session tools/advisor/data/2026-12-11-a
 - 手牌/牌河/副露都是文本：`1m 1m 5mr 3p`、`1m 2p* 3s!`（`*` 摸切，`!` 立直宣言牌）、
   `chi:1m2m3m; pon:5p5p5p`。
 - 全部过完后打印/写入 `accuracy.json`：自动识别与人工标签的逐字段一致率、整帧全对率。
-- 现在 `auto` 为空（`infer.py` 还是占位），所以第一轮是纯手填；这轮数据正好用来训练识别器。
+- `auto` 为空时是纯手填；如果这一局有雀魂牌谱，先跑下面的「牌谱预填」把 auto 填好，review 只改错的地方。
+
+**牌谱自动预填（推荐，先跑这个）**
+
+```bash
+# 1) 雀魂客户端里把这局牌谱导出成 json
+# 2) --me 是你自己的座位（0=东起，按牌谱里的绝对座位）
+python3 -m tools.advisor.pipeline paipu.json --session tools/advisor/data/2026-12-11-a --me 2
+# 看对齐结果没问题后写入 sidecar
+python3 -m tools.advisor.pipeline paipu.json --session ... --me 2 --apply
+```
+
+- 不需要识别网络：手牌/牌河/副露/宝牌/点数全部从牌谱解析，只在 review 里核对截图与标签是否一致。
+- 时间对齐：`head.start_time + passed` 与每帧 sidecar 的 `ts` 做高斯核匹配；逐局估偏移，局间暂停也能吸收。
+  对不上时加 `--offset -12.5` 手动指定，或 `--start <unix>` 覆盖牌谱起始时间。
+- `--apply` 只写没有 `label` 的帧，不覆盖人工结果；置信度低的帧不写，打印在 summary 里。
+- 牌谱也能导出 mjai：`python3 -m tools.advisor.paipu mjai paipu.json --me 2 --out game.jsonl`。
+
+## 牌谱解析器
+
+`paipu.py`：雀魂 paipu JSON → 事件流 + 每个决策点（打牌/立直/吃碰杠/和牌）的 FrameState。
+支持的记录：NewRound/DealTile/DiscardTile/ChiPengGang/AnGangAddGang/Hule/NoTile/LiuJu；
+旧版 `records` 格式明确报错。`--me` 指定自己座位后，输出统一旋转成相对座位（0=自家）。
+
+`align.py`：帧时间戳 ↔ 牌谱时间轴对齐（粗搜 ±1h 覆盖录播回放，逐局细搜吸收暂停）。
+`pipeline.py`：把两者串起来，dry-run 先看匹配率/置信度，再 `--apply` 写 sidecar。
 
 ## 数据
 
