@@ -1,14 +1,19 @@
 """打牌时用：按热键截一张牌桌，落盘为 fNNNN.png + 侧车 json。
 
 用法（在跑客户端的那台机器上）：
+  python3 tools/advisor/capture.py --name 2026-12-11-a --window "雀魂"
   python3 tools/advisor/capture.py --name 2026-12-11-a --region 100,80,1600,1000
   python3 tools/advisor/capture.py --name test --fullscreen
-  python3 tools/advisor/capture.py --name test --region ... --once   # 只截一张，自检布局
+  python3 tools/advisor/capture.py --name test --window 雀魂 --once   # 只截一张，自检布局
 
 热键默认 F8；每按一次 = 一个决策点的一帧。按 F9 结束。
 没装 pynput 时退化为"终端里按回车截图、输入 q 退出"。
 
 截图只写磁盘，不做识别、不碰客户端进程；识别/纠错在 review.py 里离线做。
+
+--window 是"截屏幕上这个窗口所在的矩形"，不是后台抓取：窗口被别的窗口盖住时，
+截到的是遮挡物。需要遮挡/最小化时也能抓，得用 Windows Graphics Capture 或
+PrintWindow（对 DirectX 游戏经常黑屏），暂未实现。
 """
 from __future__ import annotations
 
@@ -59,26 +64,133 @@ def parse_region(s: str) -> tuple[int, int, int, int]:
     return x, y, w, h
 
 
-def run_continuous(args) -> int:
+class WindowGrabber:
+    """按窗口标题找 hwnd，每帧返回窗口客户区的屏幕矩形。
+
+    只做"屏幕矩形"抓取：窗口可见、没被遮挡时结果才对。DPI 感知在构造时打开，
+    否则 125%/150% 缩放下 GetClientRect 与 ImageGrab 的坐标系会错位。
+    """
+
+    def __init__(self, title: str):
+        if sys.platform != "win32":
+            raise RuntimeError("--window 目前只在 Windows 上支持；Linux/macOS 用 --region")
+        import ctypes
+        from ctypes import wintypes
+        self._ct = ctypes
+        self._wt = wintypes
+        self._user32 = ctypes.windll.user32
+        self._gdi32 = ctypes.windll.gdi32
+        # 显式声明 argtypes：不声明时 Python int 会按 32 位传，64 位 HWND 可能被截断
+        u = self._user32
+        u.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u.IsWindow.argtypes = [wintypes.HWND]
+        u.IsWindowVisible.argtypes = [wintypes.HWND]
+        u.IsIconic.argtypes = [wintypes.HWND]
+        u.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+        self.title = title
+        self.hwnd = 0
+        self._set_dpi_aware()
+        self.hwnd = self._find()
+        if not self.hwnd:
+            cands = self._titles()[:12]
+            raise RuntimeError(
+                f"找不到标题包含 {title!r} 的可见窗口。当前可见窗口示例：{cands}"
+            )
+        print(f"[capture] window = {self._title(self.hwnd)!r} hwnd=0x{self.hwnd:x}")
+
+    def _set_dpi_aware(self) -> None:
+        try:
+            # 2 = PROCESS_PER_MONITOR_DPI_AWARE
+            self._ct.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:  # noqa: BLE001
+            try:
+                self._user32.SetProcessDPIAware()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _title(self, hwnd: int) -> str:
+        n = self._user32.GetWindowTextLengthW(hwnd)
+        if n <= 0:
+            return ""
+        buf = self._ct.create_unicode_buffer(n + 1)
+        self._user32.GetWindowTextW(hwnd, buf, n + 1)
+        return buf.value
+
+    def _titles(self) -> list[str]:
+        out: list[str] = []
+
+        @self._ct.WINFUNCTYPE(self._wt.BOOL, self._wt.HWND, self._wt.LPARAM)
+        def cb(hwnd, _lparam):
+            if self._user32.IsWindowVisible(hwnd):
+                t = self._title(hwnd)
+                if t:
+                    out.append(t)
+            return True
+
+        self._user32.EnumWindows(cb, 0)
+        return out
+
+    def _find(self) -> int:
+        needle = self.title.lower()
+        found: list[int] = []
+
+        @self._ct.WINFUNCTYPE(self._wt.BOOL, self._wt.HWND, self._wt.LPARAM)
+        def cb(hwnd, _lparam):
+            if self._user32.IsWindowVisible(hwnd) and needle in self._title(hwnd).lower():
+                found.append(hwnd)
+            return True
+
+        self._user32.EnumWindows(cb, 0)
+        return found[0] if found else 0
+
+    def region(self) -> tuple[int, int, int, int]:
+        """窗口客户区的屏幕矩形 (x, y, w, h)。窗口移动/改大小后自动跟随。"""
+        if not self.hwnd or not self._user32.IsWindow(self.hwnd):
+            self.hwnd = self._find()
+            if not self.hwnd:
+                raise RuntimeError(f"窗口 {self.title!r} 已关闭")
+        hwnd = self.hwnd
+        if self._user32.IsIconic(hwnd):
+            raise RuntimeError("窗口已最小化，恢复后再抓（最小化时不支持）")
+        rc = self._wt.RECT()
+        if not self._user32.GetClientRect(hwnd, self._ct.byref(rc)):
+            raise RuntimeError("GetClientRect 失败")
+        w, h = rc.right - rc.left, rc.bottom - rc.top
+        if w <= 0 or h <= 0:
+            raise RuntimeError(f"窗口客户区尺寸异常：{w}x{h}")
+        pt = self._wt.POINT(0, 0)
+        if not self._user32.ClientToScreen(hwnd, self._ct.byref(pt)):
+            raise RuntimeError("ClientToScreen 失败")
+        return int(pt.x), int(pt.y), int(w), int(h)
+
+
+def run_continuous(args, grabber: "WindowGrabber | None" = None) -> int:
     """连续抓帧：fps 帧率、去重阈值 diff；Ctrl-C/F9 结束。返回 0。"""
     import numpy as np
     from PIL import Image
+    region0 = grabber.region() if grabber else args.region
     sess = session.new_session(args.root, args.name, {
-        "region": args.region, "scale": args.scale, "mode": "continuous",
-        "fps": args.fps, "diff": args.diff,
+        "region": region0, "window": args.window or "", "scale": args.scale,
+        "mode": "continuous", "fps": args.fps, "diff": args.diff,
     })
     print(f"[capture] session = {sess}")
     print(f"[capture] continuous fps={args.fps} diff={args.diff}; F9/Ctrl-C 结束")
     n_saved = n_grabbed = 0
     last = None
     stop = False
+    last_err = 0.0
     try:
         while not stop:
             t0 = time.time()
             try:
-                raw = grab(args.region)
+                raw = grab(grabber.region() if grabber else args.region)
             except Exception as e:  # noqa: BLE001
-                print(f"[capture] grab failed: {e}")
+                now = time.time()
+                if now - last_err > 5.0:
+                    print(f"[capture] grab failed: {e}")
+                    last_err = now
                 time.sleep(1.0 / max(1.0, args.fps))
                 continue
             n_grabbed += 1
@@ -102,6 +214,7 @@ def main(argv=None) -> int:
     ap.add_argument("--root", default=str(Path(__file__).parent / "data"), help="会话根目录")
     ap.add_argument("--name", default=time.strftime("%Y-%m-%d-%H%M%S"), help="会话名")
     ap.add_argument("--region", type=parse_region, default=None, help="截图区域 x,y,w,h；省略则全屏")
+    ap.add_argument("--window", default="", help="按窗口标题（子串）抓客户区，例如 --window 雀魂（Windows）")
     ap.add_argument("--fullscreen", action="store_true", help="全屏截图（默认）")
     ap.add_argument("--hotkey", default="f8", help="截图热键，例如 f8")
     ap.add_argument("--once", action="store_true", help="只截一张后退出")
@@ -110,11 +223,20 @@ def main(argv=None) -> int:
     ap.add_argument("--scale", default="", help="客户端缩放，例如 100%% / 125%%，只写进 meta")
     args = ap.parse_args(argv)
 
+    grabber = None
     region = None if args.fullscreen else args.region
+    if args.window:
+        try:
+            grabber = WindowGrabber(args.window)
+            region = grabber.region()
+        except Exception as e:  # noqa: BLE001
+            print(f"[capture] --window 失败: {e}")
+            return 2
+        print(f"[capture] window 客户区 = {region}")
     if args.fps > 0:
-        return run_continuous(args)
+        return run_continuous(args, grabber)
     sess = session.new_session(args.root, args.name, {
-        "region": region, "scale": args.scale, "hotkey": args.hotkey,
+        "region": region, "window": args.window or "", "scale": args.scale, "hotkey": args.hotkey,
     })
     print(f"[capture] session = {sess}")
     print(f"[capture] region = {region or 'fullscreen'}；截图只落盘，不识别")
@@ -123,7 +245,7 @@ def main(argv=None) -> int:
         idx = session.next_index(sess)
         t0 = time.time()
         try:
-            data = grab(region)
+            data = grab(grabber.region() if grabber else region)
         except Exception as e:  # noqa: BLE001
             print(f"[capture] 截图失败: {e}")
             return
