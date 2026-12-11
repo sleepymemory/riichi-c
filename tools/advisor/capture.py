@@ -59,6 +59,44 @@ def parse_region(s: str) -> tuple[int, int, int, int]:
     return x, y, w, h
 
 
+def run_continuous(args) -> int:
+    """连续抓帧：fps 帧率、去重阈值 diff；Ctrl-C/F9 结束。返回 0。"""
+    import numpy as np
+    from PIL import Image
+    sess = session.new_session(args.root, args.name, {
+        "region": args.region, "scale": args.scale, "mode": "continuous",
+        "fps": args.fps, "diff": args.diff,
+    })
+    print(f"[capture] session = {sess}")
+    print(f"[capture] continuous fps={args.fps} diff={args.diff}; F9/Ctrl-C 结束")
+    n_saved = n_grabbed = 0
+    last = None
+    stop = False
+    try:
+        while not stop:
+            t0 = time.time()
+            try:
+                raw = grab(args.region)
+            except Exception as e:  # noqa: BLE001
+                print(f"[capture] grab failed: {e}")
+                time.sleep(1.0 / max(1.0, args.fps))
+                continue
+            n_grabbed += 1
+            im = Image.open(io.BytesIO(raw)).convert("L").resize((160, 90))
+            arr = np.asarray(im, dtype=np.float32)
+            changed = last is None or float(np.abs(arr - last).mean()) > args.diff
+            last = arr
+            if changed:
+                n_saved += 1
+                session.save_frame(sess, n_saved, raw, ts=time.time())
+            dt = time.time() - t0
+            time.sleep(max(0.0, 1.0 / max(1.0, args.fps) - dt))
+    except KeyboardInterrupt:
+        pass
+    print(f"[capture] done: grabbed {n_grabbed}, saved {n_saved}")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=str(Path(__file__).parent / "data"), help="会话根目录")
@@ -67,10 +105,14 @@ def main(argv=None) -> int:
     ap.add_argument("--fullscreen", action="store_true", help="全屏截图（默认）")
     ap.add_argument("--hotkey", default="f8", help="截图热键，例如 f8")
     ap.add_argument("--once", action="store_true", help="只截一张后退出")
-    ap.add_argument("--scale", default="", help="客户端缩放，例如 100% / 125%，只写进 meta")
+    ap.add_argument("--fps", type=float, default=0.0, help=">0 时进入连续抓帧模式（如 2）")
+    ap.add_argument("--diff", type=float, default=2.0, help="连续模式去重阈值（灰度 0-255 均值差）")
+    ap.add_argument("--scale", default="", help="客户端缩放，例如 100%% / 125%%，只写进 meta")
     args = ap.parse_args(argv)
 
     region = None if args.fullscreen else args.region
+    if args.fps > 0:
+        return run_continuous(args)
     sess = session.new_session(args.root, args.name, {
         "region": region, "scale": args.scale, "hotkey": args.hotkey,
     })
