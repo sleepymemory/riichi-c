@@ -3,7 +3,11 @@ from __future__ import annotations
 
 import unittest
 
-from tools.advisor import align, paipu
+import json
+import tempfile
+from pathlib import Path
+
+from tools.advisor import align, paipu, pipeline, session
 
 T0 = 1_760_000_000  # 任意固定 unix 时间
 
@@ -155,6 +159,34 @@ class TestAlign(unittest.TestCase):
         rows = align.assign(decisions, frames, offsets)
         self.assertEqual([r["frame"] for r in rows], [1, 2, 3])
         self.assertTrue(all(r["conf"] > 0.5 for r in rows))
+
+
+class TestPipeline(unittest.TestCase):
+    def test_end_to_end_prefill(self):
+        acts = [
+            new_round(0),
+            rec("RecordDealTile", {"seat": 0, "tile": "1z", "left_tile_count": 69}, 500),
+            rec("RecordDiscardTile", {"seat": 0, "tile": "9p", "moqie": True}, 1500),
+            rec("RecordDealTile", {"seat": 1, "tile": "2z", "left_tile_count": 68}, 2000),
+            rec("RecordDiscardTile", {"seat": 1, "tile": "8p", "moqie": True}, 2600),
+            rec("RecordDealTile", {"seat": 2, "tile": "4s", "left_tile_count": 67}, 3000),
+            rec("RecordDiscardTile", {"seat": 2, "tile": "9m", "moqie": False}, 4000),
+        ]
+        d = doc(acts)
+        p = paipu.load_doc(d, me=2)
+        self.assertEqual(len(p.decisions), 1)
+        root = Path(tempfile.mkdtemp())
+        sess = session.new_session(str(root), "s1", {"fps": 2})
+        session.save_frame(sess, 1, b"fake", ts=p.decisions[0].abs_t - 0.5)
+        pj = root / "p.json"
+        pj.write_text(json.dumps(d), encoding="utf-8")
+        res = pipeline.run(str(pj), sess, me=2, apply=True)
+        self.assertEqual(res["summary"]["n_matched"], 1)
+        self.assertEqual(res["summary"]["written"], 1)
+        sc = session.load_sidecar(sess, 1)
+        self.assertEqual(sc["action"], "9m")
+        self.assertEqual(sc["auto"]["dora"], ["P"])
+        self.assertEqual(sc["auto_meta"]["source"], "paipu")
 
 
 if __name__ == "__main__":

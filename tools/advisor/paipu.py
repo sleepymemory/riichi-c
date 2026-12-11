@@ -357,7 +357,8 @@ class Parser:
 
     def _on_RecordHule(self, t: float, d: dict) -> None:
         hules = d.get("hules") or []
-        h = hules[0] if hules else {}
+        h = next((x for x in hules if int(x.get("seat", -1)) == self.me),
+                 hules[0] if hules else {})
         seat = int(h.get("seat", -1))
         zimo = bool(h.get("zimo"))
         hu_tile = clean_tile(h.get("hu_tile")) if h.get("hu_tile") else ""
@@ -447,7 +448,7 @@ def load_doc(doc: dict, me: int = 0, start_time: float | None = None) -> Parser:
 
 
 def load(path: str, me: int = 0, start_time: float | None = None) -> Parser:
-    doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    doc = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     return Parser(doc, me, start_time).run()
 
 

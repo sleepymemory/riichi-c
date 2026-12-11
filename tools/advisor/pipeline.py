@@ -41,6 +41,8 @@ def run(paipu_path: str, sess: str | Path, me: int, offset: float | None = None,
     if not frames:
         raise SystemExit(f"{sess} 里没有带 ts 的帧（先跑 capture.py）")
     decisions = p.result()["decisions"]
+    if not decisions:
+        raise SystemExit(f"座位 {me} 没有任何决策：检查 --me（0..3）是否是你自己的座位")
 
     if offset is not None:
         offsets = {k: {"offset": offset, "score": 1.0, "n": 0}
