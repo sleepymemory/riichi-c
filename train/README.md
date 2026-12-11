@@ -144,3 +144,28 @@ student_v4 的按动作留出一致率（64 局 / 40,867 样本，总体 90.3%�
 ```bash
 bash train/rl/run_round.sh 1 4096 12000
 ```
+
+## 从零训练（2026-12-10/11 定稿）
+
+不使用 Mortal 教师，只用 37.5 万局天凤凤凰人类牌谱（2024–2026）做行为克隆：
+
+```bash
+# 数据：build/houou_logs + build/houou_index.txt（转换脚本 scripts/convert_houou.sh）
+python3 -m train.bc \
+  --index build/houou_index.txt --out build/arm_weighted --games 375509 \
+  --version 3 --d 288 --layers 9 --heads 4 --ff 1152 --batch 128 \
+  --lr 1e-4 --min-lr 5e-5 --total-steps 2200000 --stop-step 2200000 \
+  --warmup 0 --label-smoothing 0.05 --gn-skip 5 --cool-loss 2.5 \
+  --rank-weights 1,0.7,0.35,0.15 --resume build/bc_9m/last.pt --compile
+```
+
+| 配置 | 1v3 avg rank（4000 局） |
+|---|---|
+| 裸 CE | 2.5285 |
+| + 名次权重（1/.7/.35/.15） | **2.5002 / 2.5038**（两套种子） |
+| + 只学第一名 | 2.5003 |
+| + point_beta5 | 2.5078 |
+| + 组合 / + 60 万步 | 2.5250 / 2.5170（无增益） |
+
+结论：**名次加权是唯一可复现的改进（-0.026），与老师（理论 2.5）同档**；组合与长训不叠加。
+完整实验记录见 `docs/EXPERIMENTS.md` E10 节，结论表见 `build/arms_report.md`。

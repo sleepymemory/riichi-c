@@ -30,8 +30,10 @@ top of it.
 | mjai JSON round-trip | 703,329 lines, 0 mismatch |
 | self-play vs Rust (same seed) | 200 / 200 games byte-identical |
 | soak test | 100,000 games, 0 failures |
-| distilled student (v6) 1v3 vs teacher | avg rank 2.500 (40 g) |
+| distilled student (v6) 1v3 vs teacher | avg rank 2.500 (400 g) |
 | heterogeneous table, 200 g/engine | **2.075** (v6) · 2.155 (20240308 best) · 2.205 (v4 student) |
+| **from-scratch BC (375 k human games)** | **avg rank 2.500** vs teacher (4000 g, SE 0.018) |
+| from-scratch BC + winner weighting | **2.500** (two seeds; baseline 2.529) |
 
 How each number was produced: [docs/VERIFICATION.md](docs/VERIFICATION.md).
 Throughput: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
@@ -55,6 +57,28 @@ Run a self-play game:
 ```bash
 ./build/selfplay --policy script --nonce 0 --key 0 --out /tmp/game.json.gz
 ```
+
+## Using a trained model
+
+Two ready-to-run networks live in `release/` (binaries are git-ignored; SHA-256 in
+`release/SHA256SUMS`):
+
+| file | obs | params | strength |
+|---|---|---|---|
+| `release/riichi_bc_weighted_v3.onnx` | 934×34 | 9.44 M | from-scratch BC, 1v3 avg rank 2.500 vs teacher (4000 g) |
+| `release/riichi_dagger_v4.onnx` | 1012×34 | 9.46 M | DAgger + SP, heterogeneous table 2.075 |
+
+Contract: `float32[N, rows, 34]` in, `float32[N, 46]` q-values out, always argmax under
+the 46-dim legal mask. Action ids, observation rows and the C ABI are written down in
+`include/rp.h` and `docs/ARCHITECTURE.md`; `release/example_onnx.py` runs a batch.
+
+```bash
+python3 release/example_onnx.py release/riichi_bc_weighted_v3.onnx
+./build/selfplay --model release/riichi_bc_weighted_v3.onnx --games 4 --policy onnx \
+  --nonce 0 --key 0
+```
+
+Integrating with Tenhou / Mahjong Soul (and the real ban/ToS risk): [docs/INTEGRATION.md](docs/INTEGRATION.md).
 
 ## Layout
 
@@ -80,6 +104,7 @@ third_party/      ONNX Runtime headers
 | [docs/MODEL-ANALYSIS.md](docs/MODEL-ANALYSIS.md) | Mortal's model, small-transformer sizing |
 | [docs/RL-IMPLEMENTATION.md](docs/RL-IMPLEMENTATION.md) | CQL / self-play training design |
 | [docs/TRAINING-PLAN.md](docs/TRAINING-PLAN.md) | save interval, batch, monitoring, tuning ladder |
+| [docs/INTEGRATION.md](docs/INTEGRATION.md) | Tenhou / Mahjong Soul integration paths and risks |
 | [train/README.md](train/README.md) | distillation & DAgger results, commands |
 
 ## Training (experimental)
