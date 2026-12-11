@@ -20,6 +20,8 @@
 #include "rp_internal.h"
 #include "shanten.h"
 #include "sp.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 #include <math.h>
 
@@ -577,12 +579,14 @@ static void obs_encode_sp_table(obs_ctx *c, const rp_sp_cand *cands, int n,
     c->idx += 3 * 17;
 }
 
+#define OBS_TAG(x) ((void)0)
 static int obs_encode_impl(obs_ctx *c)
 {
     const rp_ps *ps = c->ps;
     const rp_cans *cans = &ps->last_cans;
     int max_kawa_len = 0;
 
+    OBS_TAG("start");
     /* 手牌：每种牌 count 行，列 = 牌 id。 */
     for (int tid = 0; tid < 34; tid++) {
         if (ps->tehai[tid] > 0) {
@@ -599,6 +603,7 @@ static int obs_encode_impl(obs_ctx *c)
     }
     c->idx += 3;
 
+    OBS_TAG("scores");
     /* 四家分数（相对座位，scores[0] 是自己）。 */
     for (int i = 0; i < 4; i++) {
         int32_t score = ps->scores[i];
@@ -615,6 +620,7 @@ static int obs_encode_impl(obs_ctx *c)
         }
     }
 
+    OBS_TAG("rank");
     /* 名次（0..3，整行 one-hot）。 */
     obs_fill_row(c, c->idx + (ps->rank < 4 ? ps->rank : 3), 1.0f);
     c->idx += 4;
@@ -645,6 +651,7 @@ static int obs_encode_impl(obs_ctx *c)
     /* 宝牌指示牌。 */
     obs_tile_set(c, ps->dora_indicators, ps->n_dora_indicators);
 
+    OBS_TAG("river0");
     /* 自家河：前 6 个 + 倒序最多 18 个。 */
     for (int i = 0; i < ps->kawa_len[0] && i < 6; i++) {
         obs_self_kawa(c, ps->kawa[0][i].present ? &ps->kawa[0][i] : NULL);
@@ -662,6 +669,7 @@ static int obs_encode_impl(obs_ctx *c)
         }
     }
 
+    OBS_TAG("turn0v3");
     /* v3/v4：自家河的巡目衰减特征（1 行）。 */
     if (c->version >= 3) {
         for (int turn = 0; turn < ps->kawa_len[0]; turn++) {
@@ -675,6 +683,7 @@ static int obs_encode_impl(obs_ctx *c)
         c->idx += 1;
     }
 
+    OBS_TAG("rivers");
     /* 别家河：前 6 + 倒序 18，每个位置 8 行。 */
     for (int p = 1; p < 4; p++) {
         for (int i = 0; i < ps->kawa_len[p] && i < 6; i++) {
@@ -724,10 +733,12 @@ static int obs_encode_impl(obs_ctx *c)
         }
     }
 
+    OBS_TAG("left");
     /* 剩余牌数。 */
     obs_fill_row(c, c->idx, (float)ps->tiles_left / 69.0f);
     c->idx += 1;
 
+    OBS_TAG("doraown");
     /* 各家持有的宝牌数（含赤）。 */
     for (int i = 0; i < 4; i++) {
         obs_integer(c, ps->doras_owned[i], 12, 0, 1, 3);
@@ -742,11 +753,13 @@ static int obs_encode_impl(obs_ctx *c)
         obs_integer(c, unseen, 23, 0, 1, 4);
     }
 
+    OBS_TAG("ov");
     /* 四家河的总览（每种牌出现几张）。 */
     for (int p = 0; p < 4; p++) {
         obs_tile_set(c, ps->kawa_overview[p], ps->kawa_overview_len[p]);
     }
 
+    OBS_TAG("fuuro");
     /* 四家副露：每组 5 行（4 个位置 + 赤五通道）。 */
     for (int p = 0; p < 4; p++) {
         for (int s = 0; s < ps->fuuro_len[p]; s++) {
@@ -772,6 +785,7 @@ static int obs_encode_impl(obs_ctx *c)
         c->idx += (4 - ps->fuuro_len[p]) * 5;
     }
 
+    OBS_TAG("ankan");
     /* 四家暗杠（每家最多 4 个，每个 1 行）。 */
     for (int p = 0; p < 4; p++) {
         for (int i = 0; i < ps->ankan_len[p]; i++) {
@@ -816,6 +830,7 @@ static int obs_encode_impl(obs_ctx *c)
         }
     }
 
+    OBS_TAG("riichi");
     /* 别家是否宣言/成立立直。 */
     for (int p = 1; p < 4; p++) {
         if (ps->riichi_declared[p]) {

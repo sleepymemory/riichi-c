@@ -21,6 +21,22 @@ from tkinter import messagebox
 from tools.advisor import schema, session
 from .schema import FrameState, Meld, River
 
+_ENGINE = None
+
+
+def _engine():
+    """懒加载 librp.so；失败则返回 None（标注不因编码失败而中断）。"""
+    global _ENGINE
+    if _ENGINE is not None:
+        return _ENGINE or None
+    try:
+        from tools.advisor import bridge
+        so = Path(__file__).resolve().parents[2] / "build" / "librp.so"
+        _ENGINE = bridge.Engine(str(so), 4) if so.exists() else False
+    except Exception:  # noqa: BLE001
+        _ENGINE = False
+    return _ENGINE or None
+
 RIVER_HINT = "1m 2p* 3s!（*摸切，!立直宣言牌）"
 MELD_HINT = "chi:1m2m3m; pon:5p5p5p; ankan:7s7s7s7s"
 
@@ -203,8 +219,23 @@ class App:
         idx = self.frames[self.pos]
         self.payload["label"] = st.to_dict()
         self.payload["action"] = self.action_var.get().strip()
+        self._embed(idx, st)
         session.save_sidecar(self.sess, idx, self.payload)
         return True
+
+    def _embed(self, idx: int, st: FrameState):
+        eng = _engine()
+        if eng is None:
+            return
+        try:
+            import numpy as np
+            from tools.advisor import bridge
+            obs, mask, _ = bridge.encode_state(eng, st.to_dict())
+            base = session.sidecar_path(self.sess, idx)
+            np.save(base.with_suffix(".obs.npy"), obs)
+            base.with_suffix(".mask.bin").write_bytes(mask)
+        except Exception as e:  # noqa: BLE001
+            self.status.config(text=f"obs 编码失败（不影响标注）: {e}")
 
     # ---------- 交互 ----------
     def save_and_next(self):

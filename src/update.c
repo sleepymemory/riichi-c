@@ -1091,3 +1091,362 @@ int rp_cans_active(const rp_cans *c)
 {
     return check_cans_active(c);
 }
+
+/* ---- 快照构造（截图/标注工具用）----------------------------------- */
+
+static uint8_t snap_dora_count(const rp_ps *ps, uint8_t tile)
+{
+    uint8_t d = ps->dora_factor[rp_tile_deaka(tile)];
+    if (rp_tile_is_aka(tile)) {
+        d++;
+    }
+    return d;
+}
+
+static void snap_recompute_doras(rp_ps *ps, const rp_snapshot *s)
+{
+    memset(ps->doras_owned, 0, sizeof(ps->doras_owned));
+    for (int i = 0; i < 34; i++) {
+        ps->doras_owned[0] = (uint8_t)(ps->doras_owned[0] + s->hand[i] * ps->dora_factor[i]);
+    }
+    ps->doras_owned[0] = (uint8_t)(ps->doras_owned[0] + s->hand_aka[0] + s->hand_aka[1] + s->hand_aka[2]);
+    for (int p = 0; p < 4; p++) {
+        for (int m = 0; m < s->n_melds[p] && m < 4; m++) {
+            for (int k = 0; k < s->melds[p][m].len && k < 4; k++) {
+                ps->doras_owned[p] = (uint8_t)(ps->doras_owned[p] + snap_dora_count(ps, s->melds[p][m].tiles[k]));
+            }
+        }
+    }
+}
+
+static int snap_fill_melds(rp_ps *ps, const rp_snapshot *s)
+{
+    for (int p = 0; p < 4; p++) {
+        for (int m = 0; m < s->n_melds[p] && m < 4; m++) {
+            const rp_snap_meld *sm = &s->melds[p][m];
+            rp_set *set = &ps->fuuro_overview[p][ps->fuuro_len[p]];
+            set->len = sm->len;
+            if (sm->len < 3 || sm->len > 4) {
+                return RP_ERR_INVALID_ARG;
+            }
+            for (int k = 0; k < sm->len; k++) {
+                set->tiles[k] = sm->tiles[k];
+                ps->tiles_seen[rp_tile_deaka(sm->tiles[k])]++;
+            }
+            ps->fuuro_len[p]++;
+
+            uint8_t t0 = rp_tile_deaka(sm->tiles[0]);
+            if (sm->type == 0 && ps->n_chis < 4) {
+                uint8_t a = rp_tile_deaka(sm->tiles[0]);
+                uint8_t b = rp_tile_deaka(sm->tiles[1]);
+                uint8_t c = rp_tile_deaka(sm->tiles[2]);
+                uint8_t low = a < b ? (a < c ? a : c) : (b < c ? b : c);
+                ps->chis[ps->n_chis++] = low;
+            } else if (sm->type == 1 && ps->n_pons < 4) {
+                ps->pons[ps->n_pons++] = t0;
+            } else if ((sm->type == 2 || sm->type == 4) && ps->n_minkans < 4) {
+                ps->minkans[ps->n_minkans++] = t0;
+            } else if (sm->type == 3 && ps->n_ankans < 4) {
+                ps->ankans[ps->n_ankans++] = t0;
+                ps->ankan_overview[p][ps->ankan_len[p]++] = t0;
+            }
+            if (p == 0 && sm->type != 3) {
+                ps->is_menzen = 0;
+            }
+        }
+    }
+    ps->tehai_len_div3 = (uint8_t)(4 - s->n_melds[0]);
+    return RP_OK;
+}
+
+static void snap_fill_kawa(rp_ps *ps, const rp_snapshot *s)
+{
+    for (int p = 0; p < 4; p++) {
+        for (int i = 0; i < s->n_kawa[p] && i < RP_MAX_KAWA; i++) {
+            const rp_snap_kawa *sk = &s->kawa[p][i];
+            rp_kawa_item *k = &ps->kawa[p][i];
+            memset(k, 0, sizeof(*k));
+            if (sk->tile == 0xff) {
+                continue; /* 开局补位的空位 */
+            }
+            k->present = 1;
+            k->sutehai.tile = sk->tile;
+            k->sutehai.is_tedashi = (uint8_t)(!sk->tsumogiri);
+            k->sutehai.is_riichi = sk->riichi;
+            k->sutehai.is_dora = (uint8_t)(!rp_tile_is_aka(sk->tile) &&
+                                           ps->dora_factor[rp_tile_deaka(sk->tile)] > 0);
+            if (sk->called) {
+                k->has_chipon = 1;
+                k->chipon.target = sk->tile;
+                k->chipon.consumed[0] = sk->consumed[0];
+                k->chipon.consumed[1] = sk->consumed[1];
+            }
+            if (sk->kan_len) {
+                k->kan_len = sk->kan_len;
+                for (int j = 0; j < sk->kan_len && j < 4; j++) {
+                    k->kan[j] = sk->kan[j];
+                }
+            }
+            ps->kawa_overview[p][ps->kawa_overview_len[p]++] = sk->tile;
+            if (!sk->tsumogiri) {
+                ps->last_tedashis[p] = k->sutehai;
+                ps->has_last_tedashi[p] = 1;
+            }
+            if (sk->riichi) {
+                ps->riichi_sutehais[p] = k->sutehai;
+                ps->has_riichi_sutehai[p] = 1;
+            }
+            ps->tiles_seen[rp_tile_deaka(sk->tile)]++;
+            ps->doras_seen = (uint8_t)(ps->doras_seen + ps->dora_factor[rp_tile_deaka(sk->tile)]);
+            if (rp_tile_is_aka(sk->tile)) {
+                ps->akas_seen[sk->tile - RP_TILE_AKA_M] = 1;
+            }
+            if (p == 0) {
+                ps->discarded_tiles[rp_tile_deaka(sk->tile)] = 1;
+            }
+        }
+        ps->kawa_len[p] = (uint8_t)(s->n_kawa[p] < RP_MAX_KAWA ? s->n_kawa[p] : RP_MAX_KAWA);
+    }
+}
+
+static void snap_compute_cans(rp_ps *ps, const rp_snapshot *s, int is_ron_turn)
+{
+    rp_cans *c = &ps->last_cans;
+    memset(c, 0, sizeof(*c));
+
+    ps->n_ankan_candidates = 0;
+    ps->n_kakan_candidates = 0;
+    for (int t = 0; t < 34; t++) {
+        if (ps->tehai[t] == 4 && ps->n_ankan_candidates < RP_MAX_KAN_CANDS) {
+            ps->ankan_candidates[ps->n_ankan_candidates++] = (uint8_t)t;
+        }
+        if (ps->tehai[t] > 0 && pons_contains(ps, (uint8_t)t) &&
+            ps->n_kakan_candidates < RP_MAX_KAN_CANDS) {
+            ps->kakan_candidates[ps->n_kakan_candidates++] = (uint8_t)t;
+        }
+    }
+
+    if (s->phase == 0 || s->phase == 1) {
+        c->can_discard = 1;
+        if (s->phase == 0 && ps->is_menzen && !ps->riichi_accepted[0] &&
+            !ps->riichi_declared[0] && ps->scores[0] >= 1000 && ps->tiles_left >= 4 &&
+            (ps->shanten == 0 || (ps->shanten == 1 && ps->has_next_shanten_discard))) {
+            c->can_riichi = 1;
+        }
+        if (s->phase == 0 && s->last_tsumo != 0xff && ps->waits[rp_tile_deaka(s->last_tsumo)]) {
+            if (ps->is_menzen || ps->riichi_accepted[0] || ps->tiles_left == 0 ||
+                ps->at_rinshan || ps->can_w_riichi) {
+                c->can_tsumo_agari = 1;
+            } else {
+                c->can_tsumo_agari = (uint8_t)agari_has_yaku(ps, rp_tile_deaka(s->last_tsumo), 0);
+            }
+        }
+        if (s->phase == 0 && ps->can_w_riichi && yaokyuu_kind_count(ps) >= 9) {
+            c->can_ryukyoku = 1;
+        }
+    }
+    if (s->phase == 2) {
+        c->can_ankan = (uint8_t)(ps->n_ankan_candidates > 0);
+        c->can_kakan = (uint8_t)(ps->n_kakan_candidates > 0);
+    }
+    if (s->phase == 3 && is_ron_turn && s->last_discard != 0xff) {
+        uint8_t tile = s->last_discard;
+        uint8_t tid = rp_tile_deaka(tile);
+        ps->last_kawa_tile = (int16_t)tile;
+        c->target_actor = s->last_discard_seat;
+        c->can_ron_agari = (uint8_t)agari_has_yaku(ps, tid, 1);
+        set_can_chi_from_tile(ps, tile);
+        c->can_pon = (uint8_t)(ps->tehai[tid] >= 2);
+        c->can_daiminkan = (uint8_t)(ps->tehai[tid] >= 3);
+    }
+}
+
+int rp_ps_from_snapshot(rp_ps *ps, const rp_snapshot *s, rp_cans *cans)
+{
+    if (!ps || !s) {
+        return RP_ERR_INVALID_ARG;
+    }
+    rp_ps_reset(ps);
+
+    ps->bakaze = s->bakaze;
+    ps->jikaze = s->jikaze;
+    ps->kyoku = (uint8_t)(s->kyoku ? s->kyoku - 1 : 0);
+    ps->honba = s->honba;
+    ps->kyotaku = s->kyotaku;
+    ps->oya = (uint8_t)((4 - ((int)s->jikaze - 27)) % 4);
+    ps->is_all_last = (uint8_t)(s->bakaze == 28 && ps->kyoku == 3);
+    memcpy(ps->scores, s->scores, sizeof(ps->scores));
+    update_rank(ps);
+
+    ps->is_menzen = 1;
+    memcpy(ps->tehai, s->hand, sizeof(ps->tehai));
+    memcpy(ps->akas_in_hand, s->hand_aka, sizeof(ps->akas_in_hand));
+    ps->tehai_len_div3 = (uint8_t)(4 - s->n_melds[0]);
+    for (int i = 0; i < 34; i++) {
+        if (ps->tehai[i]) {
+            ps->tiles_seen[i] = (uint8_t)(ps->tiles_seen[i] + ps->tehai[i]);
+        }
+    }
+    if (s->hand_aka[0]) ps->akas_seen[0] = 1;
+    if (s->hand_aka[1]) ps->akas_seen[1] = 1;
+    if (s->hand_aka[2]) ps->akas_seen[2] = 1;
+
+    int rc = snap_fill_melds(ps, s);
+    if (rc != RP_OK) {
+        return rc;
+    }
+
+    /* 宝牌指示牌：最后再翻，这样 doras_owned 能一次算对；这里先只记 factor。 */
+    for (int i = 0; i < s->n_dora && i < RP_MAX_DORA; i++) {
+        uint8_t tile = s->dora[i];
+        ps->dora_indicators[ps->n_dora_indicators++] = tile;
+        ps->tiles_seen[rp_tile_deaka(tile)]++;
+        ps->dora_factor[rp_tile_next(tile)]++;
+    }
+
+    snap_fill_kawa(ps, s);
+    snap_recompute_doras(ps, s);
+
+    /* doras_seen 与 witness_tile 的累计语义一致：所有已见牌里的宝牌数 + 赤。 */
+    int doras_seen = 0;
+    for (int i = 0; i < 34; i++) {
+        doras_seen += (int)ps->tiles_seen[i] * (int)ps->dora_factor[i];
+    }
+    for (int i = 0; i < 3; i++) {
+        doras_seen += ps->akas_seen[i];
+    }
+    ps->doras_seen = s->doras_seen;
+    (void)doras_seen;
+
+    ps->tiles_left = s->wall_left;
+    ps->last_self_tsumo = (s->last_tsumo == 0xff) ? -1 : (int16_t)s->last_tsumo;
+    ps->at_ippatsu = s->ippatsu;
+    for (int p = 0; p < 4; p++) {
+        ps->riichi_declared[p] = s->riichi[p];
+        ps->riichi_accepted[p] = s->riichi_accepted[p] || s->riichi[p];
+    }
+    if (s->riichi[0]) {
+        ps->can_w_riichi = 0;
+        ps->is_w_riichi = 1;
+    }
+    {
+        /* can_w_riichi 只在“本局自己还没打过牌、且全场无副露、自己未立直”时为真
+         * （等价于脚本/日志里还可能有双立直/天和的阶段）。 */
+        int nmelds = 0;
+        for (int p = 0; p < 4; p++) {
+            nmelds += s->n_melds[p];
+        }
+        ps->can_w_riichi = (uint8_t)(nmelds == 0 && ps->kawa_len[0] == 0 &&
+                                     !ps->riichi_accepted[0] && !ps->riichi_declared[0]);
+    }
+
+    /* 向听/听牌/振听：打牌阶段是 3n+2，先按 3n+1 算听牌，再算切牌候选。 */
+    if (s->phase == 0 && s->last_tsumo != 0xff) {
+        uint8_t tid = rp_tile_deaka(s->last_tsumo);
+        if (ps->tehai[tid] > 0) {
+            ps->tehai[tid]--;
+            update_shanten(ps);
+            update_waits_and_furiten(ps);
+            ps->tehai[tid]++;
+        }
+        update_shanten_discards(ps);
+        if (ps->riichi_accepted[0]) {
+            memset(ps->next_shanten_discards, 0, sizeof(ps->next_shanten_discards));
+            memset(ps->keep_shanten_discards, 0, sizeof(ps->keep_shanten_discards));
+        }
+    } else {
+        update_shanten(ps);
+        update_shanten_discards(ps);
+        update_waits_and_furiten(ps);
+    }
+
+    /* 快照里保存的切牌辅助位是冻结值（立直后不再更新），最后覆盖回去。 */
+    memcpy(ps->keep_shanten_discards, s->keep_discards, 34);
+    memcpy(ps->next_shanten_discards, s->next_discards, 34);
+    snap_compute_cans(ps, s, s->phase == 3);
+    if (cans) {
+        *cans = ps->last_cans;
+    }
+    return RP_OK;
+}
+
+int rp_ps_to_snapshot(const rp_ps *ps, rp_snapshot *s)
+{
+    if (!ps || !s) {
+        return RP_ERR_INVALID_ARG;
+    }
+    memset(s, 0, sizeof(*s));
+    s->bakaze = ps->bakaze;
+    s->jikaze = ps->jikaze;
+    s->kyoku = (uint8_t)(ps->kyoku + 1);
+    s->honba = ps->honba;
+    s->kyotaku = ps->kyotaku;
+    memcpy(s->scores, ps->scores, sizeof(s->scores));
+    memcpy(s->hand, ps->tehai, sizeof(s->hand));
+    memcpy(s->hand_aka, ps->akas_in_hand, sizeof(s->hand_aka));
+    for (int p = 0; p < 4; p++) {
+        s->n_melds[p] = ps->fuuro_len[p];
+        for (int m = 0; m < ps->fuuro_len[p] && m < 4; m++) {
+            rp_snap_meld *sm = &s->melds[p][m];
+            sm->len = ps->fuuro_overview[p][m].len;
+            sm->from = 0xff;
+            const uint8_t *t = ps->fuuro_overview[p][m].tiles;
+            for (int k = 0; k < sm->len; k++) {
+                sm->tiles[k] = t[k];
+            }
+            if (sm->len == 3) {
+                sm->type = (uint8_t)(rp_tile_deaka(t[0]) == rp_tile_deaka(t[1]) &&
+                                     rp_tile_deaka(t[1]) == rp_tile_deaka(t[2]) ? 1 : 0);
+            } else {
+                sm->type = (uint8_t)(rp_tile_deaka(t[0]) == rp_tile_deaka(t[1]) ? 3 : 2);
+            }
+        }
+        for (int a = 0; a < ps->ankan_len[p] && s->n_melds[p] < 4; a++) {
+            rp_snap_meld *sm = &s->melds[p][s->n_melds[p]++];
+            sm->type = 3;
+            sm->len = 4;
+            sm->from = 0xff;
+            for (int k = 0; k < 4; k++) {
+                sm->tiles[k] = ps->ankan_overview[p][a];
+            }
+        }
+        s->n_kawa[p] = ps->kawa_len[p];
+        for (int i = 0; i < ps->kawa_len[p] && i < 40; i++) {
+            const rp_kawa_item *k = &ps->kawa[p][i];
+            rp_snap_kawa *sk = &s->kawa[p][i];
+            if (!k->present) {
+                sk->tile = 0xff;
+                continue;
+            }
+            sk->tile = k->sutehai.tile;
+            sk->tsumogiri = (uint8_t)(!k->sutehai.is_tedashi);
+            sk->riichi = k->sutehai.is_riichi;
+            sk->called = k->has_chipon;
+            sk->consumed[0] = k->chipon.consumed[0];
+            sk->consumed[1] = k->chipon.consumed[1];
+            sk->kan_len = k->kan_len;
+            for (int j = 0; j < k->kan_len && j < 4; j++) {
+                sk->kan[j] = k->kan[j];
+            }
+        }
+    }
+    s->n_dora = ps->n_dora_indicators;
+    for (int i = 0; i < ps->n_dora_indicators; i++) {
+        s->dora[i] = ps->dora_indicators[i];
+    }
+    s->wall_left = ps->tiles_left;
+    s->phase = 0;
+    s->last_tsumo = (uint8_t)(ps->last_self_tsumo < 0 ? 0xff : ps->last_self_tsumo);
+    s->last_discard = (uint8_t)(ps->last_kawa_tile < 0 ? 0xff : ps->last_kawa_tile);
+    s->last_discard_seat = ps->last_cans.target_actor;
+    s->ippatsu = ps->at_ippatsu;
+    for (int p = 0; p < 4; p++) {
+        s->riichi[p] = ps->riichi_declared[p];
+        s->riichi_accepted[p] = ps->riichi_accepted[p];
+    }
+    s->doras_seen = ps->doras_seen;
+    memcpy(s->keep_discards, ps->keep_shanten_discards, 34);
+    memcpy(s->next_discards, ps->next_shanten_discards, 34);
+    s->ippatsu = ps->at_ippatsu;
+    return RP_OK;
+}

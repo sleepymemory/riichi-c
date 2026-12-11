@@ -120,6 +120,69 @@ int rp_log_write(rp_log *log, const char *line, size_t len);
 /* flush + 关闭；句柄总是被释放。返回 0 或负错误码。 */
 int rp_log_close(rp_log *log);
 
+/* ---- 快照（截图/人工标注 → 观测向量用）----------------------------- *
+ *
+ * 对局中的 PlayerState 是从 mjai 事件流增量推出来的；截图工具只有"当前局面"。
+ * 这组接口让人工确认后的局面直接构造出 PlayerState，再走同一个 encode，
+ * 保证向量与自对弈里看到的一致。
+ *
+ * 约定：
+ *   - 座位一律"相对"：0=自家，1=下家，2=对家，3=上家。
+ *   - 牌面用 0..33（去赤）+ 3 个赤五标记；河流/副露里允许 34..36 表示赤五。
+ *   - phase：0=自己摸牌后打牌，1=鸣牌后打牌，2=杠选择，3=别人打牌后的反应（吃碰杠和）。
+ */
+typedef struct rp_snap_kawa {
+    uint8_t tile;        /* 0..36，含赤 */
+    uint8_t tsumogiri;   /* 1 = 摸切 */
+    uint8_t riichi;      /* 1 = 立直宣言牌 */
+    uint8_t called;      /* 1 = 这张被鸣走（河位保留） */
+    uint8_t consumed[2]; /* 鸣牌时被吃/碰的两张（含赤，0xff 空） */
+    uint8_t kan_len;     /* 0 或 1..4（大明杠时记录杠的 4 张） */
+    uint8_t kan[4];
+} rp_snap_kawa;
+
+typedef struct rp_snap_meld {
+    uint8_t type;        /* 0=吃 1=碰 2=大明杠 3=暗杠 4=加杠 */
+    uint8_t from;        /* 来源座位（相对），未知 0xff */
+    uint8_t len;
+    uint8_t tiles[4];    /* 含赤 */
+} rp_snap_meld;
+
+typedef struct rp_snapshot {
+    uint8_t bakaze;      /* 27..30 */
+    uint8_t jikaze;      /* 27..30 */
+    uint8_t kyoku;       /* 1..4（与 mjai 一致） */
+    uint8_t honba;
+    uint8_t kyotaku;
+    int32_t scores[4];   /* 相对座位：scores[0]=自家 */
+    uint8_t hand[34];    /* 自家手牌计数（不含赤；赤五按普通五计） */
+    uint8_t hand_aka[3]; /* 自家赤五张数 */
+    uint8_t n_melds[4];  /* 各家副露数（含暗杠） */
+    rp_snap_meld melds[4][4]; /* melds[p][m]；p=0 是自家 */
+    uint8_t n_kawa[4];
+    rp_snap_kawa kawa[4][40];
+    uint8_t dora[5];     /* 宝牌指示牌（可见） */
+    uint8_t n_dora;
+    uint8_t ura[5];      /* 里宝指示牌（和牌时才有意义） */
+    uint8_t n_ura;
+    uint8_t wall_left;   /* 剩余壁牌 0..70 */
+    uint8_t phase;       /* 0/1/2/3，见上 */
+    uint8_t last_tsumo;  /* 刚摸到的牌（含赤），0xff 无 */
+    uint8_t last_discard;     /* 反应阶段：别人刚打的牌（含赤），0xff 无 */
+    uint8_t last_discard_seat;/* 反应阶段：打牌者相对座位，0xff 无 */
+    uint8_t riichi[4];   /* 立直已宣告 */
+    uint8_t riichi_accepted[4]; /* 立直已成立 */
+    uint8_t doras_seen;  /* 已经见过的宝牌数（含赤），由增量状态保存 */
+    uint8_t keep_discards[34]; /* 保持向听的最优切牌（立直后为冻结值） */
+    uint8_t next_discards[34]; /* 进向听的最优切牌（立直后为冻结值） */
+    uint8_t ippatsu;
+} rp_snapshot;
+
+/* 快照 → PlayerState（会重置 ps；cans 返回该时间点的可行动作）。 */
+int rp_ps_from_snapshot(rp_ps *ps, const rp_snapshot *s, rp_cans *cans);
+/* PlayerState → 快照（用于自检/回放对拍）。 */
+int rp_ps_to_snapshot(const rp_ps *ps, rp_snapshot *s);
+
 #ifdef __cplusplus
 }
 #endif
