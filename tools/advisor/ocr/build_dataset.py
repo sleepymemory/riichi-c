@@ -52,9 +52,19 @@ def build(session: Path, out: Path, debug: str | None, limit: int = 0, check: bo
         slots = find_slots(img, n_expected=len(hand))
         if len(slots) != len(hand):
             continue
+        # 雀魂手牌不保证排序（按摸牌顺序摆放），因此标签必须按 auto.hand 原顺序，
+        # 不能再 sorted —— 否则槽位（从左到右）与牌面错位。
+        labels = list(hand)
+        if len(hand) == 14:
+            ys = [s[1] for s in slots]
+            med = sorted(ys)[len(ys) // 2]
+            if slots[0][1] < med - 25:
+                # 摸牌摆在最左（略高）
+                labels = [hand[-1]] + hand[:-1]
         if check:
             try:
                 import torch
+                from collections import Counter
                 from .train import Net
                 _ck = torch.load(DATA / "hand_cnn.pt", map_location="cpu")
                 _net = Net(len(_ck["classes"])); _net.load_state_dict(_ck["state"]); _net.eval()
@@ -63,20 +73,10 @@ def build(session: Path, out: Path, debug: str | None, limit: int = 0, check: bo
                     _pr = [_ck["classes"][i] for i in _net(_x).argmax(1).tolist()]
                 if action not in _pr:
                     continue
+                if Counter(_pr) != Counter(labels):
+                    continue
             except Exception:
                 pass
-        labels = sorted(hand, key=key)
-        if len(hand) == 14:
-            rest = list(hand)
-            rest.remove(action)
-            ys = [s[1] for s in slots]
-            med = sorted(ys)[len(ys) // 2]
-            if slots[0][1] < med - 25:
-                labels = [action] + sorted(rest, key=key)
-            elif slots[-1][1] < med - 25:
-                labels = sorted(rest, key=key) + [action]
-            else:
-                labels = sorted(rest, key=key) + [action]
         for slot, t in zip(slots, labels):
             X.append(crop(img, slot))
             Y.append(CLS[t])
