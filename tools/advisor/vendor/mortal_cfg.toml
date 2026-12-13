@@ -1,0 +1,24 @@
+[control]
+version = 4
+online = false
+state_file = '/home/process/dsh_Workspace/projects/game/mortal-c/build/models/model_v4_20240308_best_min.pth'
+device = 'cpu'
+enable_amp = false
+enable_compile = false
+
+[grp]
+state_file = '/home/process/dsh_Workspace/projects/game/mortal-c/build/models/grp.pth'
+
+[resnet]
+conv_channels = 192
+num_blocks = 40
+
+[cql]
+min_q_weight = 5
+
+[aux]
+next_rank_weight = 0.2
+
+[env]
+gamma = 1
+pts = [6.0, 4.0, 2.0, 0.0]

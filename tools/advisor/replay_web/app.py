@@ -38,6 +38,15 @@ WS_OUT_WSL = "/mnt/c/Users/Guoch/AppData/Local/Temp/ws_import.json"
 ME_ACCOUNT_ID = 19421607
 ME_NICK = "里的神"
 
+# Mortal 复盘（mjai-reviewer + Mortal 引擎）
+VENDOR = os.path.join(ADVISOR, "vendor")
+MR_BIN = os.environ.get("MR_BIN", os.path.join(VENDOR, "mjai-reviewer"))
+MR_ENGINE = os.path.join(VENDOR, "mortal_review.sh")
+MR_CFG = os.path.join(VENDOR, "mortal_cfg.toml")
+REPORT_DIR = os.path.join(DATA, "reports")
+os.makedirs(REPORT_DIR, exist_ok=True)
+REPORT_LOCK = threading.Lock()
+
 CACHE = {}
 LOCK = threading.Lock()
 JOBS = {}
@@ -71,6 +80,35 @@ INDEX_DATA = load_index()
 def game_paths(uuid):
     return (os.path.join(PAIPU_DIR, uuid + ".json"),
             os.path.join(PAIPU_DIR, uuid + ".advice.json"))
+
+
+def report_path(gid):
+    return os.path.join(REPORT_DIR, gid + ".html")
+
+
+def build_report(gid):
+    """生成 Mortal 复盘报告（mjai-reviewer）。返回 html 路径。"""
+    idx = load_index()
+    meta = idx.get(gid)
+    if not meta:
+        raise RuntimeError("unknown uuid")
+    paipu = os.path.join(PAIPU_DIR, gid + ".json")
+    out = report_path(gid)
+    with REPORT_LOCK:
+        if os.path.exists(out) and os.path.getmtime(out) >= os.path.getmtime(paipu):
+            return out
+        if not os.path.exists(MR_BIN):
+            raise RuntimeError("mjai-reviewer 未安装（tools/advisor/vendor/mjai-reviewer）")
+        me = int(meta.get("me", 0))
+        tenhou = os.path.join(REPORT_DIR, gid + ".tenhou.json")
+        subprocess.run([sys.executable, "-m", "tools.advisor.p2tenhou", paipu,
+                        "--me", str(me), "-o", tenhou],
+                       cwd=PROJ, check=True, capture_output=True, timeout=120)
+        subprocess.run([MR_BIN, "-e", "mortal", "-i", tenhou, "-a", str(me),
+                        "-o", out, "--mortal-exe", MR_ENGINE, "--mortal-cfg", MR_CFG,
+                        "--no-open"],
+                       check=True, capture_output=True, timeout=600)
+        return out
 
 
 def build_game(uuid):
@@ -199,6 +237,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self._json(build_game(gid))
             except Exception as e:  # noqa: BLE001
                 self._json({"error": str(e)}, 500)
+            return
+        if u.path == "/report":
+            q = parse_qs(u.query)
+            gid = (q.get("uuid") or [""])[0]
+            try:
+                p = build_report(gid)
+            except Exception as e:  # noqa: BLE001
+                self._json({"error": str(e)}, 500)
+                return
+            data = open(p, "rb").read()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if u.path == "/api/report":
+            q = parse_qs(u.query)
+            gid = (q.get("uuid") or [""])[0]
+            self._json({"exists": os.path.exists(report_path(gid)) if gid else False})
             return
         if u.path == "/api/import/status":
             q = parse_qs(u.query)

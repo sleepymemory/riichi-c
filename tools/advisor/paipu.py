@@ -139,6 +139,7 @@ class Parser:
         self.scores = [25000] * 4
         self.kyotaku = 0
         self.dora: list[str] = []
+        self.kyoku_doras: list[list[str]] = []
         self.hands: list[list[str]] = [[], [], [], []]
         self.melds: list[list[dict]] = [[], [], [], []]
         self.rivers: list[list[River]] = [[], [], [], []]
@@ -238,11 +239,13 @@ class Parser:
         self.dora = [clean_tile(x) for x in (d.get("doras") or []) if x]
         if not self.dora and d.get("dora"):
             self.dora = [clean_tile(d["dora"])]
+        self.kyoku_doras.append(list(self.dora))
         self.wall_left = int(d.get("left_tile_count") or 70)
         self.ura = []
         self.last_tsumo = None
         self.last_discard = None
         self.last_discard_seat = None
+
         ev = Event(t, "start_kyoku", -1, extra={
             "chang": self.chang, "ju": self.ju, "ben": self.ben,
             "kyotaku": self.kyotaku, "scores": list(self.scores),
@@ -259,9 +262,24 @@ class Parser:
             "oya": self.ju,
         })
 
+    def _update_dora(self, doras) -> None:
+        """雀魂的 doras 有时是完整列表、有时只给新翻的牌，按长度合并。"""
+        if not doras:
+            return
+        tiles = [clean_tile(x) for x in doras if x]
+        if not tiles:
+            return
+        if len(tiles) > len(self.dora):
+            self.dora = tiles
+        elif len(tiles) == 1 and tiles[0] != (self.dora[-1] if self.dora else None):
+            self.dora = list(self.dora) + tiles
+        if self.kyoku_doras:
+            self.kyoku_doras[-1] = list(self.dora)
+
     def _on_RecordDealTile(self, t: float, d: dict) -> None:
         seat = int(d.get("seat") or 0)
         tile = clean_tile(d.get("tile"))
+        self._update_dora(d.get("doras"))
         self.hands[seat].append(tile)
         self.last_tsumo = tile
         if d.get("left_tile_count") is not None:
@@ -281,6 +299,7 @@ class Parser:
             take(self.hands[seat], tile)
         except PaipuError as e:
             self.warnings.append(f"t={t:.1f} 座{seat} 打牌: {e}")
+        self._update_dora(d.get("doras"))
         self.rivers[seat].append(River(tile, moqie, liqi))
         if liqi and not self.riichi[seat]:
             self.riichi[seat] = True
@@ -303,6 +322,7 @@ class Parser:
         if kind is None:
             self.warnings.append(f"未知鸣牌类型 {typ} @ {t:.1f}s")
             return
+        self._update_dora(d.get("doras"))
         tiles = [clean_tile(x) for x in (d.get("tiles") or [])]
         froms = [int(x) for x in (d.get("froms") or [])]
         target = next((f for f in froms if f != seat), -1)
@@ -319,7 +339,7 @@ class Parser:
             except PaipuError as e:
                 self.warnings.append(f"t={t:.1f} 座{seat} {kind}: {e}")
         self.melds[seat].append({"type": kind, "tiles": tiles, "from": target})
-        self.events.append(Event(t, kind, seat, called, tiles=tiles, target=target))
+        self.events.append(Event(t, kind, seat, called, tiles=list(tiles), target=target))
         self.mjai.append({"type": kind, "actor": seat, "target": target,
                           "pai": called, "consumed": consumed})
 
@@ -350,8 +370,7 @@ class Parser:
                 self.melds[seat].append({"type": "ankan", "tiles": [tile] * 4, "from": -1})
         except PaipuError as e:
             self.warnings.append(f"t={t:.1f} 座{seat} {kind}: {e}")
-        if d.get("doras"):
-            self.dora = [clean_tile(x) for x in d["doras"] if x]
+        self._update_dora(d.get("doras"))
         self.events.append(Event(t, kind, seat, tile))
         if is_kakan:
             self.mjai.append({"type": "kakan", "actor": seat, "pai": tile,
@@ -367,10 +386,20 @@ class Parser:
                  hules[0] if hules else {})
         seat = int(h.get("seat", -1))
         zimo = bool(h.get("zimo"))
+        # 雀魂 ron 的 hule 可能没 seat 字段，用 lines 的首个二元组 (who, from)。
+        target = -1 if zimo else (self.last_discard_seat or -1)
+        lines = h.get("lines") or []
+        if lines and isinstance(lines[0], str) and len(lines[0]) >= 2:
+            pair = lines[0]
+            # lines 的二元组是 (放铳者, 和了者)
+            if seat < 0:
+                seat = int(pair[1])
+            if not zimo and len(pair) >= 2:
+                target = int(pair[0])
         hu_tile = clean_tile(h.get("hu_tile")) if h.get("hu_tile") else ""
         if seat == self.me:
             self._decision(t, "tsumo" if zimo else "ron", seat, hu_tile,
-                           extra={"target": -1 if zimo else (self.last_discard_seat or -1)})
+                           extra={"target": target})
         if d.get("scores") and len(d["scores"]) == 4:
             self.scores = [int(x) for x in d["scores"]]
         ura: list[str] = []
@@ -378,21 +407,26 @@ class Parser:
             ura.extend(clean_tile(x) for x in (hh.get("li_doras") or []) if x)
         self.ura = ura
         self.kyotaku = 0
-        self.events.append(Event(t, "hora", seat, hu_tile, target=-1 if zimo else (self.last_discard_seat or -1)))
+        self.events.append(Event(t, "hora", seat, hu_tile, target=target,
+                                 extra={"deltas": d.get("delta_scores"), "ura": ura}))
         self.mjai.append({"type": "hora", "actor": seat,
-                          "target": seat if zimo else (self.last_discard_seat or seat),
+                          "target": seat if zimo else target,
                           "pai": hu_tile})
         self.mjai.append({"type": "end_kyoku"})
 
     def _on_RecordNoTile(self, t: float, d: dict) -> None:
         players = d.get("players") or []
+        deltas = [0, 0, 0, 0]
         if players and all(isinstance(p, dict) for p in players):
             try:
                 self.scores = [int(p.get("old_scores", 0)) + int(p.get("delta_scores", 0))
                                for p in players]
+                deltas = [int(p.get("delta_scores", 0)) for p in players]
             except (TypeError, ValueError):
                 pass
-        self.events.append(Event(t, "ryukyoku", -1, extra={"liujumanguan": bool(d.get("liujumanguan"))}))
+        self.events.append(Event(t, "ryukyoku", -1,
+                                 extra={"liujumanguan": bool(d.get("liujumanguan")),
+                                        "deltas": deltas}))
         self.mjai.append({"type": "ryukyoku", "reason": "exhaustive_draw"})
         self.mjai.append({"type": "end_kyoku"})
 

@@ -69,3 +69,6 @@ runs/
 
 # advisor 采集数据（本地截图，不入库）
 tools/advisor/data/
+
+# 大文件：mjai-reviewer 二进制（用 tools/advisor/mr_setup.sh 重新构建）
+tools/advisor/vendor/mjai-reviewer
