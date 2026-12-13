@@ -41,8 +41,8 @@ ME_NICK = "里的神"
 # Mortal 复盘（mjai-reviewer + Mortal 引擎）
 VENDOR = os.path.join(ADVISOR, "vendor")
 MR_BIN = os.environ.get("MR_BIN", os.path.join(VENDOR, "mjai-reviewer"))
-MR_ENGINE = os.path.join(VENDOR, "mortal_review.sh")
-MR_CFG = os.path.join(VENDOR, "mortal_cfg.toml")
+MR_ENGINE = os.environ.get("MR_ENGINE", os.path.join(VENDOR, "student_engine.sh"))
+MR_CFG = os.environ.get("MR_CFG", os.path.join(VENDOR, "student_cfg.toml"))
 REPORT_DIR = os.path.join(DATA, "reports")
 os.makedirs(REPORT_DIR, exist_ok=True)
 REPORT_LOCK = threading.Lock()
@@ -99,15 +99,29 @@ def build_report(gid):
             return out
         if not os.path.exists(MR_BIN):
             raise RuntimeError("mjai-reviewer 未安装（tools/advisor/vendor/mjai-reviewer）")
-        me = int(meta.get("me", 0))
+        me = int(meta.get("me") or 0)
+        try:
+            for a in (json.load(open(paipu, encoding="utf-8")).get("head", {}).get("accounts") or []):
+                if int(a.get("account_id") or 0) == ME_ACCOUNT_ID and isinstance(a.get("seat"), int):
+                    me = int(a["seat"])
+        except Exception:
+            pass
         tenhou = os.path.join(REPORT_DIR, gid + ".tenhou.json")
         subprocess.run([sys.executable, "-m", "tools.advisor.p2tenhou", paipu,
                         "--me", str(me), "-o", tenhou],
                        cwd=PROJ, check=True, capture_output=True, timeout=120)
-        subprocess.run([MR_BIN, "-e", "mortal", "-i", tenhou, "-a", str(me),
-                        "-o", out, "--mortal-exe", MR_ENGINE, "--mortal-cfg", MR_CFG,
-                        "--no-open"],
-                       check=True, capture_output=True, timeout=600)
+        try:
+            subprocess.run([MR_BIN, "-e", "mortal", "-i", tenhou, "-a", str(me),
+                            "-o", out, "--mortal-exe", MR_ENGINE, "--mortal-cfg", MR_CFG,
+                            "--no-open"],
+                           check=True, capture_output=True, timeout=600)
+        except subprocess.CalledProcessError:
+            # 学生引擎在少数状态（赤五/杠/和牌推演）仍会与日志不一致，失败时退回 Mortal
+            subprocess.run([MR_BIN, "-e", "mortal", "-i", tenhou, "-a", str(me),
+                            "-o", out, "--mortal-exe", os.path.join(VENDOR, "mortal_review.sh"),
+                            "--mortal-cfg", os.path.join(VENDOR, "mortal_cfg.toml"),
+                            "--no-open"],
+                           check=True, capture_output=True, timeout=900)
         return out
 
 

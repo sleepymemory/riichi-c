@@ -138,34 +138,37 @@ def snapshot_from_state(st: dict) -> Snapshot:
     for t in st.get("hand", []):
         tid = tile_id(t)
         if tid >= 34:
-            s.hand_aka[tid - 34] += 1
-            s.hand[tid - 34 + 4] += 1  # 5m=4, 5p=13, 5s=22
+            k = tid - 34
+            s.hand_aka[k] += 1
+            s.hand[(4, 13, 22)[k]] += 1  # 赤5m=4, 赤5p=13, 赤5s=22
         else:
             s.hand[tid] += 1
 
     for p, melds in enumerate(st.get("melds", [])):
+        rp_ = p
         for m in melds:
-            idx = s.n_melds[p]
+            idx = s.n_melds[rp_]
             if idx >= 4:
                 break
-            sm = s.melds[p * 4 + idx]
+            sm = s.melds[rp_ * 4 + idx]
             types = {"chi": 0, "pon": 1, "daiminkan": 2, "ankan": 3, "kakan": 4}
             sm.type = types[m.get("type", "pon")]
             sm.from_ = int(m.get("from", -1)) & 0xFF
             sm.len = len(m["tiles"])
             for k, t in enumerate(m["tiles"]):
                 sm.tiles[k] = tile_id(t)
-            s.n_melds[p] = idx + 1
+            s.n_melds[rp_] = idx + 1
 
     for p, river in enumerate(st.get("rivers", [])):
+        rp_ = p
         for i, r in enumerate(river):
             if i >= 40:
                 break
-            sk = s.kawa[p * 40 + i]
+            sk = s.kawa[rp_ * 40 + i]
             sk.tile = tile_id(r["tile"])
             sk.tsumogiri = int(bool(r.get("tsumo", False)))
             sk.riichi = int(bool(r.get("riichi", False)))
-        s.n_kawa[p] = min(len(river), 40)
+        s.n_kawa[rp_] = min(len(river), 40)
 
     for i, t in enumerate(st.get("dora", [])):
         s.dora[i] = tile_id(t)
@@ -186,8 +189,33 @@ def snapshot_from_state(st: dict) -> Snapshot:
     return s
 
 
+def _validate(st):
+    """防御：快照不合法时直接抛错，避免 C 侧越界（曾因脏状态 segfault）。"""
+    hand = st.get("hand") or []
+    melds = st.get("melds") or [[] for _ in range(4)]
+    me = int(st.get("me", 0))
+    # 杠按 3 张计：11 张手牌 + 大明杠(4) 合法
+    _tot = len(hand) + 3 * len(melds[me])
+    if _tot not in (13, 14):
+        raise ValueError("hand+meld total=%d me=%d hand=%d mymelds=%d allmelds=%s" %
+                         (_tot, me, len(hand), len(melds[me]), [len(x) for x in melds]))
+    from collections import Counter
+    for t, n in Counter(hand).items():
+        if n > 4:
+            raise ValueError("tile %s x%d" % (t, n))
+    for m in melds:
+        for x in m:
+            if len(x["tiles"]) not in (3, 4):
+                raise ValueError("meld len %d" % len(x["tiles"]))
+    if len(st.get("dora") or []) > 5 or len(st.get("ura") or []) > 5:
+        raise ValueError("dora count")
+    if len(st.get("scores") or []) != 4:
+        raise ValueError("scores")
+
+
 def encode_state(eng: Engine, st: dict):
     """state dict → (obs bytes, mask bytes, cans)。"""
+    _validate(st)
     snap = snapshot_from_state(st)
     ps = eng.new_ps(0)
     try:

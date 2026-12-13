@@ -196,8 +196,20 @@ class Konv:
 def convert(path: str, me: int = 0, disp: str = "鳳南喰赤") -> Konv:
     p = paipu.load(path, me)
     k = Konv(me, p.start_time, disp)
-    k.names = [str(a.get("nickname") or a.get("account_name") or f"P{i}")
-               for i, a in enumerate((p.head.get("accounts") or [{}] * 4)[:4])]
+    accs = list((p.head.get("accounts") or [{}] * 4)[:4])
+    order = [None] * 4
+    used = set()
+    for a in accs:
+        s_ = a.get("seat")
+        if isinstance(s_, int) and 0 <= s_ < 4 and s_ not in used:
+            order[s_] = a; used.add(s_)
+    rest = [a for a in accs if a not in order]
+    for i in range(4):
+        if order[i] is None and rest:
+            order[i] = rest.pop(0)
+    names = [str((a or {}).get("nickname") or (a or {}).get("account_name") or f"P{i}")
+             for i, a in enumerate(order)]
+    k.names = names
     for ev in p.events:
         k.add(ev)
     if k.cur is not None:
