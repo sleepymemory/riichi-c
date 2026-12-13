@@ -19,6 +19,7 @@ $p = Get-Process -Name Jantama_MahjongSoul -ErrorAction Stop | Select-Object -Fi
 $h = $p.MainWindowHandle
 $end = (Get-Date).AddSeconds($Seconds)
 $seq = 0
+if (Test-Path $log) { $seq = (Get-Content $log | Measure-Object -Line).Lines }
 while (((Get-Date) -lt $end) -and (-not $p.HasExited)) {
   if (Test-Path $stop) { break }
   $seq++
