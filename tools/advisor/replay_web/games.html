@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>牌谱复盘 · Mortal C</title>
+<style>
+  :root { --bg:#0b0f0d; --panel:#141a17; --line:#2a3530; --text:#e8e2d2; --dim:#8fa398; --gold:#ffd479; --red:#e56b6f; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:radial-gradient(1200px 700px at 50% -10%, #1a2420, var(--bg)); color:var(--text); font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif; }
+  .wrap { max-width:1000px; margin:0 auto; padding:36px 20px 60px; }
+  h1 { font-size:22px; letter-spacing:.5px; margin:0 0 6px; }
+  h1 small { font-size:12px; color:var(--dim); font-weight:400; margin-left:8px; }
+  .import { display:flex; gap:10px; margin:22px 0 10px; }
+  .import input { flex:1; background:#0f1512; border:1px solid var(--line); border-radius:10px; padding:12px 14px; color:var(--text); font-size:13px; outline:none; }
+  .import input:focus { border-color:#4b6b5b; }
+  .import button { background:linear-gradient(#3f7a5c,#2f5d46); border:1px solid #4c8a68; color:#f3efe2; padding:0 20px; border-radius:10px; font-size:13px; cursor:pointer; }
+  .import button:disabled { opacity:.5; cursor:default; }
+  .status { min-height:20px; color:var(--dim); font-size:12.5px; margin:0 0 18px; }
+  .status.err { color:var(--red); }
+  .list { display:flex; flex-direction:column; gap:10px; }
+  .row { display:flex; align-items:center; gap:14px; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; text-decoration:none; color:var(--text); transition:.15s; }
+  .row:hover { border-color:#4c6b5b; transform:translateY(-1px); }
+  .row .players { flex:1; font-size:14px; }
+  .row .players .u { display:block; color:var(--dim); font-size:11px; margin-top:3px; }
+  .row .tag { font-size:11.5px; color:var(--dim); text-align:right; line-height:1.6; }
+  .row .tag b { color:var(--gold); font-weight:600; }
+  .empty { color:var(--dim); font-size:13px; padding:20px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>牌谱复盘 <small>雀魂 · Mortal C · 只读</small></h1>
+  <div class="import">
+    <input id="url" placeholder="粘贴雀魂牌谱链接：https://game.maj-soul.com/1/?paipu=...">
+    <button id="go">导入分析</button>
+  </div>
+  <div class="status" id="status"></div>
+  <div class="list" id="list"><div class="empty">加载中…</div></div>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+async function load() {
+  const rows = await (await fetch('/api/games')).json();
+  const list = $('#list');
+  if (!rows.length) { list.innerHTML = '<div class="empty">还没有牌谱，粘贴链接导入第一局。</div>'; return; }
+  list.innerHTML = rows.map(r => {
+    const n = r.stats && r.stats.n, hit = r.stats && r.stats.hit;
+    const call = r.stats && r.stats.n_call;
+    const hitCall = r.stats && r.stats.hit_call;
+    return `<a class="row" href="/play.html?uuid=${r.uuid}">
+      <div class="players">${r.players.map(p => p.name).join(' · ')}
+        <span class="u">${r.uuid} · ${r.imported_at || ''}</span></div>
+      <div class="tag">${r.steps} 步<br>打牌 <b>${hit||0}/${n||0}</b>${call ? ' · 鸣牌 ' + hitCall + '/' + call : ''}</div>
+    </a>`;
+  }).join('');
+}
+$('#go').onclick = async () => {
+  const url = $('#url').value.trim();
+  if (!url) return;
+  $('#go').disabled = true;
+  $('#status').className = 'status';
+  $('#status').textContent = '提交中…';
+  try {
+    const r = await fetch('/api/import', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url}) });
+    const j = await r.json();
+    if (!j.id) throw new Error(j.error || '提交失败');
+    poll(j.id);
+  } catch (e) { $('#status').className = 'status err'; $('#status').textContent = e.message; $('#go').disabled = false; }
+};
+async function poll(id) {
+  for (;;) {
+    let s;
+    try { s = await (await fetch('/api/import/status?id=' + id)).json(); } catch (e) { s = {state:'error',msg:'连接断开'}; }
+    $('#status').textContent = s.msg || s.state;
+    if (s.state === 'done') { $('#status').textContent = '完成，正在打开…'; if (s.uuid || s.url) { /* fall through */ } }
+    if (s.state === 'done') { load(); $('#go').disabled = false; return; }
+    if (s.state === 'error') { $('#status').className = 'status err'; $('#go').disabled = false; return; }
+    await new Promise(r => setTimeout(r, 1500));
+  }
+}
+load();
+</script>
+</body>
+</html>

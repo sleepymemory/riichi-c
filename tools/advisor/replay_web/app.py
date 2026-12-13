@@ -1,40 +1,231 @@
 #!/usr/bin/env python3
-"""Serve the replay viewer for a paipu JSON.
+"""Serve the replay viewer + 牌谱导入。
 
 用法：
-  python3 tools/advisor/replay_web/app.py tools/advisor/data/paipu/game1.json --me 3 --port 8765
-然后浏览器打开 http://localhost:8765
+  python3 tools/advisor/replay_web/app.py --port 8765
+打开 http://localhost:8765 进入牌谱列表；粘贴雀魂牌谱链接即可导入分析。
 """
 import argparse
 import http.server
 import json
 import os
+import re
+import subprocess
 import sys
+import threading
+import uuid as uuidlib
+from datetime import datetime
+from urllib.parse import urlparse, parse_qs
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(ROOT))))  # 项目根 mortal-c
-sys.path.insert(0, os.path.dirname(ROOT))  # tools/advisor
+ADVISOR = os.path.dirname(ROOT)
+PROJ = os.path.dirname(os.path.dirname(ADVISOR))
+sys.path.insert(0, PROJ)
+sys.path.insert(0, ADVISOR)
 
 from replay import build  # noqa: E402
 
+DATA = os.path.join(ADVISOR, "data")
+PAIPU_DIR = os.path.join(DATA, "paipu")
+GAMES_DIR = os.path.join(DATA, "games")
+INDEX = os.path.join(GAMES_DIR, "index.json")
+os.makedirs(GAMES_DIR, exist_ok=True)
+
+PS = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+WS_PS1 = r"C:\Users\Guoch\AppData\Local\Temp\win_ws3.ps1"
+WS_OUT = r"C:\Users\Guoch\AppData\Local\Temp\ws_import.json"
+WS_OUT_WSL = "/mnt/c/Users/Guoch/AppData/Local/Temp/ws_import.json"
+ME_ACCOUNT_ID = 19421607
+ME_NICK = "里的神"
+
+CACHE = {}
+LOCK = threading.Lock()
+JOBS = {}
+
+
+def load_index():
+    if not os.path.exists(INDEX):
+        return {}
+    try:
+        return json.loads(open(INDEX, encoding="utf-8").read())
+    except Exception:
+        return {}
+
+
+def save_index(idx):
+    tmp = INDEX + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(idx, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, INDEX)
+
+
+def reload_index():
+    global INDEX_DATA
+    INDEX_DATA = load_index()
+    return INDEX_DATA
+
+
+INDEX_DATA = load_index()
+
+
+def game_paths(uuid):
+    return (os.path.join(PAIPU_DIR, uuid + ".json"),
+            os.path.join(PAIPU_DIR, uuid + ".advice.json"))
+
+
+def build_game(uuid):
+    if uuid in CACHE:
+        return CACHE[uuid]
+    paipu, adv = game_paths(uuid)
+    meta = INDEX_DATA.get(uuid, {})
+    if not os.path.exists(paipu):
+        raise FileNotFoundError(uuid)
+    advice = json.load(open(adv, encoding="utf-8")) if os.path.exists(adv) else None
+    g = build(paipu, int(meta.get("me", 0)), advice)
+    g["meta"]["uuid"] = uuid
+    CACHE[uuid] = g
+    return g
+
+
+def title_of(meta):
+    players = meta.get("players") or []
+    names = " / ".join(p.get("name", "?") for p in players)
+    return names or meta.get("uuid", "")
+
+
+def import_game(url, job):
+    try:
+        reload_index()
+        m = re.search(r"paipu=([0-9]+-[0-9a-fA-F-]{20,})", url or "")
+        if not m:
+            raise ValueError("URL 里没找到 paipu=<uuid>")
+        uuid = m.group(1)
+        job["uuid"] = uuid
+        if uuid in load_index():
+            job.update(state="done", msg="已在列表中")
+            return
+        job.update(state="fetching", msg="用 9222 小号 Edge 抓包（约 40-60s）…")
+        r = subprocess.run(
+            [PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", WS_PS1,
+             "-Url", url, "-Seconds", "55", "-Out", WS_OUT],
+            capture_output=True, text=True, timeout=150)
+        tail = (r.stdout or "").strip().splitlines()[-3:]
+        if not os.path.exists(WS_OUT_WSL) or os.path.getsize(WS_OUT_WSL) < 1000:
+            raise RuntimeError("抓包失败：" + " | ".join(tail))
+        job.update(state="decoding", msg="解码牌谱…")
+        paipu, adv = game_paths(uuid)
+        r = subprocess.run([sys.executable, os.path.join(ADVISOR, "paipu_ws.py"), WS_OUT_WSL,
+                            "--out", paipu],
+                           capture_output=True, text=True, timeout=180, cwd=PROJ)
+        if r.returncode != 0 or not os.path.exists(paipu):
+            raise RuntimeError("解码失败：" + (r.stderr or r.stdout)[-400:])
+        doc = json.load(open(paipu, encoding="utf-8"))
+        accounts = (doc.get("head") or {}).get("accounts") or []
+        me = None
+        for a in accounts:
+            if a.get("account_id") == ME_ACCOUNT_ID:
+                me = a.get("seat")
+        if me is None:
+            for a in accounts:
+                if a.get("nickname") == ME_NICK:
+                    me = a.get("seat")
+        if me is None:
+            raise RuntimeError("牌谱里找不到「里的神」/19421607")
+        job.update(state="advice", msg="跑模型建议（约 20-40s）…")
+        r = subprocess.run([sys.executable, "-m", "tools.advisor.advice", paipu,
+                            "--me", str(me), "--out", adv],
+                           capture_output=True, text=True, timeout=300, cwd=PROJ)
+        if r.returncode != 0:
+            raise RuntimeError("建议计算失败：" + (r.stderr or r.stdout)[-400:])
+        stats = {}
+        try:
+            stats = json.load(open(adv, encoding="utf-8")).get("stats", {})
+        except Exception:
+            pass
+        job.update(state="building", msg="生成回放…")
+        g = build(paipu, int(me), json.load(open(adv, encoding="utf-8")))
+        meta = {
+            "uuid": uuid,
+            "me": int(me),
+            "imported_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "players": g["meta"]["players"],
+            "steps": len(g["steps"]),
+            "stats": stats,
+            "title": title_of({"players": g["meta"]["players"]}),
+        }
+        with LOCK:
+            idx = load_index()
+            idx[uuid] = meta
+            save_index(idx)
+            reload_index()
+        CACHE[uuid] = g
+        job.update(state="done", msg="完成", stats=stats)
+    except Exception as e:  # noqa: BLE001
+        job.update(state="error", msg=str(e)[:500])
+
 
 class Handler(http.server.SimpleHTTPRequestHandler):
-    game = None
-
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=ROOT, **kw)
 
+    def _json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
-        if self.path.startswith("/api/game"):
-            body = json.dumps(self.game, ensure_ascii=False).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+        u = urlparse(self.path)
+        if u.path == "/":
+            self.send_response(302)
+            self.send_header("Location", "/games.html")
             self.end_headers()
-            self.wfile.write(body)
+            return
+        if u.path == "/api/games":
+            idx = load_index()
+            rows = sorted(idx.values(), key=lambda m: m.get("imported_at", ""), reverse=True)
+            self._json(rows)
+            return
+        if u.path == "/api/game":
+            q = parse_qs(u.query)
+            gid = (q.get("uuid") or [""])[0]
+            if not gid or gid not in INDEX_DATA:
+                self._json({"error": "unknown uuid"}, 404)
+                return
+            try:
+                self._json(build_game(gid))
+            except Exception as e:  # noqa: BLE001
+                self._json({"error": str(e)}, 500)
+            return
+        if u.path == "/api/import/status":
+            q = parse_qs(u.query)
+            jid = (q.get("id") or [""])[0]
+            self._json(JOBS.get(jid, {"state": "unknown"}))
             return
         super().do_GET()
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        if u.path == "/api/import":
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}")
+            except Exception:
+                body = {}
+            url = (body.get("url") or "").strip()
+            if not url:
+                self._json({"error": "url required"}, 400)
+                return
+            jid = uuidlib.uuid4().hex[:10]
+            job = {"state": "queued", "msg": "", "url": url, "stats": {}}
+            JOBS[jid] = job
+            threading.Thread(target=import_game, args=(url, job), daemon=True).start()
+            self._json({"id": jid})
+            return
+        self.send_error(404)
 
     def log_message(self, fmt, *args):
         pass
@@ -42,20 +233,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("paipu")
-    ap.add_argument("--me", type=int, required=True, help="自己座次 0=起家")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="0.0.0.0")
-    ap.add_argument("--advice", default=None, help="advice.json（advice.py 产出）")
     args = ap.parse_args()
-
-    advice = None
-    if args.advice:
-        advice = json.loads(open(args.advice, encoding="utf-8").read())
-    game = build(args.paipu, args.me, advice)
-    Handler.game = game
     srv = http.server.ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"serving {args.paipu} ({len(game['steps'])} steps) on http://{args.host}:{args.port}")
+    print(f"serving on http://{args.host}:{args.port}  games={len(INDEX_DATA)}")
     srv.serve_forever()
 
 

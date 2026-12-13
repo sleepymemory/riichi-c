@@ -418,7 +418,8 @@ function play() {
 async function main() {
   cv = document.getElementById("cv"); g = cv.getContext("2d");
   try {
-    const resp = await fetch("/api/game");
+    const _uuid = new URLSearchParams(location.search).get("uuid") || "";
+    const resp = await fetch("/api/game" + (_uuid ? "?uuid=" + encodeURIComponent(_uuid) : ""));
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     G = await resp.json();
   } catch (e) { console.error(e); return; }
