@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>牌谱复盘 · mortal-c</title>
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #0e0c09; color: #eee;
+  font-family: "Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", sans-serif; }
+#wrap { display: flex; flex-direction: column; align-items: center; padding: 12px; gap: 10px; }
+#cv { display: block; width: 1200px; height: 760px; border-radius: 12px;
+  box-shadow: 0 0 0 3px #1a1209, 0 0 0 5px #56401f, 0 22px 54px rgba(0,0,0,.6); }
+#controls { display: flex; align-items: center; gap: 9px; background: #1b1610; padding: 8px 15px;
+  border-radius: 12px; border: 1px solid #3a2c1a; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+#controls button { background: #2e2416; color: #f0e2c0; border: 1px solid #6a5330;
+  border-radius: 7px; padding: 4px 11px; font-size: 14px; cursor: pointer; }
+#controls button:hover { background: #4c3a22; }
+#slider { width: 420px; accent-color: #c9a15a; }
+#counter { font-variant-numeric: tabular-nums; color: #d8c9a5; font-size: 12.5px; min-width: 74px; text-align: center; }
+#speed { background: #2e2416; color: #f0e2c0; border: 1px solid #6a5330; border-radius: 7px; padding: 1px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="cv" width="1200" height="760"></canvas>
+  <div id="controls">
+    <button id="b-first">⏮</button>
+    <button id="b-prev">◀</button>
+    <button id="b-play">▶</button>
+    <button id="b-next">▶</button>
+    <button id="b-last">⏭</button>
+    <input id="slider" type="range" min="0" max="0" value="0">
+    <span id="counter">1 / 1</span>
+    <select id="speed">
+      <option value="1200">1.0×</option>
+      <option value="600" selected>2.0×</option>
+      <option value="300">4.0×</option>
+      <option value="150">8.0×</option>
+    </select>
+  </div>
+</div>
+<script src="app.js?v=24"></script>
+</body>
+</html>
