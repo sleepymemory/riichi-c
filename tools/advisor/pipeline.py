@@ -34,7 +34,8 @@ def _engine():
 
 
 def run(paipu_path: str, sess: str | Path, me: int, offset: float | None = None,
-        apply: bool = False, start: float | None = None) -> dict:
+        apply: bool = False, start: float | None = None, wide: bool = False,
+        auto_offset: bool = False) -> dict:
     p = paipu.load(paipu_path, me, start)
     sess = Path(sess)
     frames = align.load_frames(sess)
@@ -47,8 +48,40 @@ def run(paipu_path: str, sess: str | Path, me: int, offset: float | None = None,
     if offset is not None:
         offsets = {k: {"offset": offset, "score": 1.0, "n": 0}
                    for k in sorted({int(d["kyoku"]) for d in decisions})}
+    elif auto_offset:
+        disc = [float(d["abs_t"]) for d in decisions if d.get("kind") == "dahai"]
+        est = None
+        # 优先用整桌识别结果自校准（局数+余牌+手牌多重集对齐牌谱），失败再退回图像法。
+        try:
+            from tools.advisor.ocr.offset import estimate_session
+            ocr_est = estimate_session(sess, paipu_path, me, step=3)
+            if ocr_est.get("n_frames", 0) >= 15:
+                # pipeline 的 offset 约定：event_abs + offset ≈ frame_ts（frame 在事件之前）
+                est = {"offset": round(-float(ocr_est["delta"]), 3),
+                       "n_match": int(round(ocr_est.get("hand_exact_ratio", 0.0)
+                                            * ocr_est["n_frames"])),
+                       "n_events": ocr_est["n_frames"],
+                       "ratio": ocr_est.get("hand_exact_ratio", 0.0),
+                       "spread": 0.0,
+                       "method": "ocr"}
+                print(f"[pipeline] 识别自校准 delta={ocr_est['delta']:+.2f}s"
+                      f"（手牌全等 {ocr_est.get('hand_exact_ratio')}，"
+                      f"置信 {ocr_est.get('confidence')}）")
+        except Exception as exc:  # pragma: no cover - 环境缺模型时退回图像法
+            print(f"[pipeline] 识别自校准不可用：{exc}")
+        if est is None:
+            est = align.estimate_offset(sess, disc)
+        print(f"[pipeline] 自动估偏移 {est['offset']:+.2f}s"
+              f"（命中 {est['n_match']}/{est['n_events']}，一致性 {est['ratio']}，"
+              f"离散 {est['spread']}s）")
+        offsets = {k: {"offset": est["offset"], "score": max(est["ratio"], 0.3),
+                       "n": est["n_match"]}
+                   for k in sorted({int(d["kyoku"]) for d in decisions})}
     else:
-        offsets = align.estimate_offsets(decisions, frames)
+        # 实时录屏：帧时间戳与牌谱 time 同一台机器/同一时钟，偏移默认 0。
+        # 时钟不同步时用 --auto-offset（河牌区图像变化定标）。
+        offsets = {k: {"offset": 0.0, "score": 1.0, "n": 0}
+                   for k in sorted({int(d["kyoku"]) for d in decisions})}
     rows = align.assign(decisions, frames, offsets)
     summ = align.summary(rows, offsets)
 
@@ -115,12 +148,15 @@ def main(argv=None) -> int:
     ap.add_argument("paipu")
     ap.add_argument("--session", required=True)
     ap.add_argument("--me", type=int, default=0, help="自己的座位 0..3（牌谱里的绝对座位）")
-    ap.add_argument("--offset", type=float, default=None, help="手动指定秒偏移（不给则自动估）")
+    ap.add_argument("--offset", type=float, default=None, help="手动指定秒偏移（秒）；不给则默认 0")
     ap.add_argument("--start", type=float, default=None, help="覆盖 head.start_time（unix 秒）")
     ap.add_argument("--apply", action="store_true", help="写入 sidecar（默认只看不写）")
+    ap.add_argument("--wide", action="store_true", help="已废弃：兼容旧命令保留")
+    ap.add_argument("--auto-offset", action="store_true", help="自动估偏移（仅录播/时钟不同步时用）")
     args = ap.parse_args(argv)
 
-    res = run(args.paipu, args.session, args.me, args.offset, args.apply, args.start)
+    res = run(args.paipu, args.session, args.me, args.offset, args.apply, args.start,
+              args.wide, args.auto_offset)
     s = res["summary"]
     print(f"[pipeline] 决策 {s['n_decisions']}，匹配 {s['n_matched']}，未匹配 {s['n_unmatched']}，"
           f"平均置信 {s['mean_conf']}")
