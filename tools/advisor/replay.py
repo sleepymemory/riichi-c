@@ -69,12 +69,16 @@ class Replay(paipu.Parser):
             fn = getattr(self, f"_on_{name}", None)
             if fn is None:
                 continue
+            n0 = len(self.decisions)
             fn(t, data)
-            self.steps.append({"t": round(t, 3), "rec": name, "data": data, "st": self._snap()})
+            step = {"t": round(t, 3), "rec": name, "data": data, "st": self._snap()}
+            if len(self.decisions) > n0:
+                step["d"] = n0
+            self.steps.append(step)
         return self
 
 
-def build(path: str, me: int) -> dict:
+def build(path: str, me: int, advice: dict | None = None) -> dict:
     doc = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     p = Replay(doc, me).run()
     head = p.head or {}
@@ -90,7 +94,7 @@ def build(path: str, me: int) -> dict:
                         "seat": seat,
                         "level": (acc.get("level") or {}).get("id")})
     players.sort(key=lambda x: x["seat"])
-    return {
+    out = {
         "meta": {
             "uuid": head.get("uuid"),
             "me": me,
@@ -100,6 +104,14 @@ def build(path: str, me: int) -> dict:
         },
         "steps": p.steps,
     }
+    if advice:
+        dec = advice.get("decisions") or {}
+        for st in out["steps"]:
+            k = st.get("d")
+            if k is not None and str(k) in dec:
+                st["adv"] = dec[str(k)]
+        out["advice_stats"] = advice.get("stats")
+    return out
 
 
 def main(argv=None) -> int:

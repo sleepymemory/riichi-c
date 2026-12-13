@@ -275,6 +275,8 @@ function drawPinfo(rel, st) {
 
 function render() {
   if (!G) return;
+  const sc = cv.width / W;
+  g.setTransform(sc, 0, 0, sc, 0, 0);
   const st = G.steps[idx].st;
   g.clearRect(0, 0, W, H);
   drawTable();
@@ -298,6 +300,66 @@ function render() {
   g.restore();
   document.getElementById("counter").textContent = (idx + 1) + " / " + G.steps.length;
   document.getElementById("slider").value = String(idx);
+  markTurn();
+}
+
+function resize() {
+  const stage = document.getElementById("stage");
+  if (!stage || !cv) return;
+  const availW = stage.clientWidth - 30;
+  const availH = stage.clientHeight - 86;
+  if (availW < 320 || availH < 200) return;
+  let cssW = Math.min(availW, availH * W / H);
+  cssW = Math.max(420, Math.round(cssW));
+  const dpr = window.devicePixelRatio || 1;
+  cv.style.width = cssW + "px";
+  cv.style.height = Math.round(cssW * H / W) + "px";
+  cv.width = Math.round(cssW * dpr);
+  cv.height = Math.round(cssW * H / W * dpr);
+  render();
+}
+
+function renderTurns() {
+  const box = document.getElementById("turns");
+  if (!box) return;
+  box.innerHTML = "";
+  const idxs = Object.keys(G.steps).map(Number).filter(i => G.steps[i].adv);
+  idxs.forEach((i, n) => {
+    const a = G.steps[i].adv;
+    const st = G.steps[i].st || {};
+    const ky = ["東", "南", "西", "北"][st.chang || 0] + ((st.ju || 0) + 1) + "局";
+    const top = a.top[0] ? a.top[0][0] : "?";
+    const q = a.top[0] ? a.top[0][1] : 0;
+    const d = document.createElement("div");
+    d.className = "turn";
+    d.dataset.step = String(i);
+    d.innerHTML = '<span class="n">' + (n + 1) + '</span>' +
+      '<span class="k">' + ky + '</span>' +
+      '<span class="tile">' + a.actual + '</span>' +
+      '<span class="arrow">→</span>' +
+      '<span class="tile">' + top + '</span>' +
+      '<span class="' + (a.ok ? 'ok' : 'no') + '">' + (a.ok ? '✓' : '✗') + '</span>' +
+      '<span class="q">' + (!a.ok && a.delta != null ? 'Δ ' + a.delta.toFixed(2) : (q >= 0 ? '+' : '') + q.toFixed(2)) + '</span>';
+    d.onclick = () => setIdx(i);
+    box.appendChild(d);
+  });
+  const st = G.advice_stats;
+  if (st) {
+    document.getElementById("stats").innerHTML =
+      "共 <b>" + st.n + "</b> 手 · 与模型一致 <b>" + st.hit + "</b>（<b>" +
+      (st.rate * 100).toFixed(1) + "%</b>）";
+  }
+  markTurn();
+}
+
+function markTurn() {
+  const box = document.getElementById("turns");
+  if (!box) return;
+  for (const el of box.children) {
+    const s = Number(el.dataset.step);
+    el.classList.toggle("cur", s === idx);
+    if (s === idx) el.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function recText(step) {
@@ -372,6 +434,9 @@ async function main() {
   ["m", "p", "s"].forEach(s => { for (let i = 1; i <= 9; i++) tileImg(i + s); tileImg("5" + s + "r"); });
   ["E", "S", "W", "N", "P", "F", "C"].forEach(tileImg);
   tileImg(""); // back
+  window.addEventListener("resize", resize);
+  resize();
+  renderTurns();
   render();
 }
 main();
