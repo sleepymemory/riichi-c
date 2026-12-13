@@ -146,16 +146,16 @@ class Konv:
                 s += ("m" + t) if i == pos // 2 else t
             cur["takes"][ev.seat].append(s)
         elif k == "pon":
-            pos = pos_of(ev.seat, ev.target)
+            pos = pos_of(ev.seat, ev.target)  # 0/2/4
+            k = pos // 2                     # 牌在下标 k（target 由 p 的位置决定）
             tiles = [tcode(t) for t in ev.tiles]
-            s = ""
-            for i, t in enumerate(tiles):
-                if i == pos // 2:
-                    s += "p" + t
-                else:
-                    s += t
+            called = tcode(ev.tile)
+            if called in tiles:
+                tiles.remove(called)
+                tiles.insert(k, called)
+            s = "".join(("p" + t) if i == k else t for i, t in enumerate(tiles))
             cur["takes"][ev.seat].append(s)
-            self.pon_from[(ev.seat, tiles[pos // 2])] = ev.target
+            self.pon_from[(ev.seat, tiles[k])] = ev.target
         elif k == "daiminkan":
             pos = pos_of_kan(ev.seat, ev.target)
             tiles = [tcode(t) for t in ev.tiles]
