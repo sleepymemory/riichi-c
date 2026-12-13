@@ -186,13 +186,19 @@ def import_game(url, job):
             raise RuntimeError("抓到的牌谱 uuid 不匹配：请求 %s，实际 %s" % (uuid, got_uuid))
         accounts = (doc.get("head") or {}).get("accounts") or []
         me = None
+        seen_self = False
         for a in accounts:
             if a.get("account_id") == ME_ACCOUNT_ID:
+                seen_self = True
                 me = a.get("seat")
         if me is None:
             for a in accounts:
                 if a.get("nickname") == ME_NICK:
+                    seen_self = True
                     me = a.get("seat")
+        if me is None and seen_self:
+            # 雀魂「自己的牌谱」：自己的 seat 为 None，视角座位是 0
+            me = 0
         if me is None:
             raise RuntimeError("牌谱里找不到「里的神」/19421607")
         job.update(state="advice", msg="跑模型建议（约 20-40s）…")
