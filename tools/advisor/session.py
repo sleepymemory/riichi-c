@@ -23,7 +23,13 @@ def sidecar_path(session: Path, idx: int) -> Path:
 
 
 def image_path(session: Path, idx: int) -> Path:
-    return session / "frames" / f"f{idx:04d}.png"
+    png = session / "frames" / f"f{idx:04d}.png"
+    if png.exists():
+        return png
+    jpg = session / "frames" / f"f{idx:04d}.jpg"
+    if jpg.exists():
+        return jpg
+    return png
 
 
 def next_index(session: Path) -> int:

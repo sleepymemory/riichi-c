@@ -223,8 +223,9 @@ class Parser:
         self.hands = []
         for s in range(4):
             hand = [clean_tile(x) for x in (d.get(f"tiles{s}") or [])]
-            if len(hand) != 13:
-                self.warnings.append(f"kyoku{self.kyoku} 座{s} 起手 {len(hand)} 张（应为 13）")
+            expect = 14 if int(d.get("ju") or 0) == s else 13
+            if len(hand) != expect:
+                self.warnings.append(f"kyoku{self.kyoku} 座{s} 起手 {len(hand)} 张（应为 {expect}）")
             self.hands.append(hand)
         self.melds = [[], [], [], []]
         self.rivers = [[], [], [], []]

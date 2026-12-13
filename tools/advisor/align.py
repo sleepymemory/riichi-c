@@ -66,13 +66,20 @@ def search_offset(dec_abs: list[float], frame_ts: list[float],
     best = float(coarse[int(np.argmax(s))])
     fine = np.arange(best - 2.0, best + 2.0 + 1e-9, 0.05)
     s2 = _score(dec, frames, fine, sigma)
-    j = int(np.argmax(s2))
+    # 帧够密时得分面是平的，argmax 会随便挑一个；平局取离 0 最近的偏移
+    top = float(s2.max())
+    cand = np.where(s2 >= top - 1e-9)[0]
+    j = int(cand[np.argmin(np.abs(fine[cand]))])
     return float(fine[j]), float(s2[j])
 
 
 def estimate_offsets(decisions: list[dict], frames: list[tuple[int, float]],
-                     sigma: float = 0.8, spacing: float = 120.0) -> dict[int, dict]:
-    """逐局估偏移；第一局大范围搜，之后在上一局附近搜。"""
+                     sigma: float = 0.8, spacing: float = 120.0,
+                     lo: float = -30.0, hi: float = 180.0) -> dict[int, dict]:
+    """逐局估偏移；实时录屏默认在 [-30, +180]s 内搜（覆盖截图延迟/时钟偏差）。
+
+    录播回放等场景可传 lo/hi 放大范围（见 pipeline --wide）。平局取离 0 最近者。
+    """
     by_kyoku: dict[int, list[float]] = {}
     for d in decisions:
         if d.get("abs_t"):
@@ -81,11 +88,79 @@ def estimate_offsets(decisions: list[dict], frames: list[tuple[int, float]],
     out: dict[int, dict] = {}
     prev = 0.0
     for k in sorted(by_kyoku):
-        lo, hi = (prev - spacing, prev + spacing) if out else (-3600.0, 3600.0)
-        off, score = search_offset(by_kyoku[k], ts, lo, hi, sigma)
+        klo, khi = (prev - spacing, prev + spacing) if out else (lo, hi)
+        klo, khi = max(klo, lo), min(khi, hi)
+        off, score = search_offset(by_kyoku[k], ts, klo, khi, sigma)
         out[k] = {"offset": round(off, 3), "score": round(score, 4), "n": len(by_kyoku[k])}
         prev = off
     return out
+
+
+def estimate_offset(sess: str | Path, discard_times: list[float],
+                    strip: tuple[float, float, float, float] = (0.30, 0.70, 0.50, 0.63),
+                    max_shift: float = 30.0) -> dict:
+    """用「自家河牌区」的图像变化估帧时间戳相对牌谱绝对时间的偏移。
+
+    每打出一张牌，自家河牌区会出现新牌（一次明显的像素变化）；取每个打牌时刻
+    最近的河牌区变化帧，偏移 = 帧 ts - 事件 abs_t，用中位数抗漏检/误检。
+    不需要 OCR，也能在时钟不同步（本机时钟偏慢/偏快）时自动校正。
+    """
+    from PIL import Image
+
+    if not discard_times:
+        return {"offset": 0.0, "n_match": 0, "n_events": 0, "ratio": 0.0, "spread": 0.0}
+    lo, hi = min(discard_times) - 120.0, max(discard_times) + 120.0
+    items: list[tuple[int, float, np.ndarray]] = []
+    for idx in session.list_frames(sess):
+        try:
+            sc = session.load_sidecar(sess, idx)
+        except (OSError, json.JSONDecodeError):
+            continue
+        ts = float(sc.get("ts") or 0)
+        if ts < lo or ts > hi:
+            continue
+        try:
+            im = Image.open(session.image_path(sess, idx))
+            im.draft("L", (im.width // 5, im.height // 5))
+            im = im.convert("L")
+        except (OSError, ValueError):
+            continue
+        w, h = im.size
+        box = (int(w * strip[0]), int(h * strip[2]), int(w * strip[1]), int(h * strip[3]))
+        crop = im.crop(box).resize((256, 48))
+        items.append((idx, ts, np.asarray(crop, dtype=np.float32)))
+    if len(items) < 10:
+        return {"offset": 0.0, "n_match": 0, "n_events": len(discard_times),
+                "ratio": 0.0, "spread": 0.0}
+    pts: list[tuple[float, float]] = []
+    for a, b in zip(items, items[1:]):
+        dt = b[1] - a[1]
+        if 0.5 <= dt <= 30.0:
+            pts.append((b[1], float(np.abs(b[2] - a[2]).mean())))
+    if not pts:
+        return {"offset": 0.0, "n_match": 0, "n_events": len(discard_times),
+                "ratio": 0.0, "spread": 0.0}
+    ts = np.asarray([p[0] for p in pts])
+    dv = np.asarray([p[1] for p in pts])
+    thr = max(float(dv.mean() + 1.5 * dv.std()), 2.0)
+    peaks = ts[dv > thr]
+    offs: list[float] = []
+    for e in discard_times:
+        if peaks.size == 0:
+            break
+        k = int(np.argmin(np.abs(peaks - e)))
+        if abs(float(peaks[k]) - e) <= max_shift:
+            offs.append(float(peaks[k]) - e)
+    if not offs:
+        return {"offset": 0.0, "n_match": 0, "n_events": len(discard_times),
+                "ratio": 0.0, "spread": 0.0}
+    off = float(np.median(offs))
+    hit = [e for e in discard_times
+           if peaks.size and np.min(np.abs(peaks - (e + off))) <= 1.2]
+    resid = [o - off for o in offs]
+    return {"offset": round(off, 3), "n_match": len(offs), "n_events": len(discard_times),
+            "ratio": round(len(hit) / len(discard_times), 3),
+            "spread": round(float(np.median(np.abs(resid))), 3)}
 
 
 def assign(decisions: list[dict], frames: list[tuple[int, float]],
