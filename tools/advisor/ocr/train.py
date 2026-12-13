@@ -15,7 +15,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .build_dataset import CLASSES
+from .labels import CLASSES
 
 
 def frame_of(name: str) -> str:

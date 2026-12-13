@@ -22,7 +22,7 @@ import numpy as np
 
 from tools.advisor import paipu
 from tools.advisor.ocr.grid import crop, frame_slots, load_rgb
-from tools.advisor.ocr.labels import CLS, canon, screen_labels, sort_key
+from tools.advisor.ocr.labels import CLS, canon, screen_labels, sort_key, fold
 from tools.advisor.ocr.paipu_state import snapshots
 from tools.advisor.ocr.predict_hands import predict_session
 
@@ -102,10 +102,10 @@ def build_one(session_dir, paipu_path, me, offset, recs, min_conf=0.45,
             dec_seen += 1
         passed = []
         for r in cand:
-            if Counter(r['pred']) != Counter(lab):
+            if Counter(map(fold, r['pred'])) != Counter(map(fold, lab)):
                 reasons['multiset'] += 1
                 continue
-            if len(lab) == 14 and r['pred'][-1] != lab[-1]:
+            if len(lab) == 14 and fold(r['pred'][-1]) != fold(lab[-1]):
                 reasons['drawn'] += 1
                 continue
             if d['action'] and canon(d['action']) not in r['pred']:
@@ -147,7 +147,7 @@ def build_one(session_dir, paipu_path, me, offset, recs, min_conf=0.45,
                     and r['n'] == 13]
             good = []
             for r in cand:
-                if Counter(r['pred']) != Counter(lab):
+                if Counter(map(fold, r['pred'])) != Counter(map(fold, lab)):
                     reasons['multiset13'] += 1
                     continue
                 if min(r['conf']) < min_conf:

@@ -8,10 +8,14 @@ from __future__ import annotations
 
 SUITS = "mps"
 HONORS = ["E", "S", "W", "N", "P", "F", "C"]
-CLASSES = [f"{n}{s}" for s in SUITS for n in range(1, 10)] + HONORS
-ALIAS = {"0m": "5m", "0p": "5p", "0s": "5s",
-         "5mr": "5m", "5pr": "5p", "5sr": "5s"}
+CLASSES = [f"{n}{s}" for s in SUITS for n in range(1, 10)] + HONORS + ["5mr", "5pr", "5sr"]
+ALIAS = {"0m": "5mr", "0p": "5pr", "0s": "5sr"}
+# 仅用于比较/门禁的折叠（赤五 → 普通五），不改变标签
 CLS = {c: i for i, c in enumerate(CLASSES)}
+FOLD = {"5mr": "5m", "5pr": "5p", "5sr": "5s"}
+
+def fold(t):
+    return FOLD.get(t, t)
 
 
 def canon(t: str) -> str:

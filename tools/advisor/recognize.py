@@ -55,7 +55,7 @@ class Recognizer:
     def __init__(self, model: str | Path | None = None, glyphs: str | Path | None = None):
         if model is None:
             p1 = DATA / "tiles_v1.pt"
-            model = (p1 if p1.exists() else DATA / "hand_cnn_v5.pt") if (p1.exists() or (DATA / "hand_cnn_v5.pt").exists()) else DATA / "hand_cnn.pt"
+            model = (p1 if p1.exists() else DATA / "hand_cnn_v6.pt") if (p1.exists() or (DATA / "hand_cnn_v6.pt").exists()) else DATA / "hand_cnn.pt"
         self.clf = Classifier(model)
         self.ocr = None
         gp = Path(glyphs) if glyphs else DATA / "glyphs.npz"
