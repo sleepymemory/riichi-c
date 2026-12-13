@@ -157,11 +157,19 @@ def import_game(url, job):
             job.update(state="done", msg="已在列表中")
             return
         job.update(state="fetching", msg="用 9222 小号 Edge 抓包（约 40-60s）…")
+        # 清掉上一次抓包的残留，避免脚本失败时把旧牌谱当新牌谱解码
+        try:
+            if os.path.exists(WS_OUT_WSL):
+                os.remove(WS_OUT_WSL)
+        except OSError:
+            pass
         r = subprocess.run(
             [PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", WS_PS1,
              "-Url", url, "-Seconds", "55", "-Out", WS_OUT],
             capture_output=True, text=True, timeout=150)
         tail = (r.stdout or "").strip().splitlines()[-3:]
+        if r.returncode != 0:
+            raise RuntimeError("抓包脚本失败：" + ((r.stderr or r.stdout or "")[-400:] or " | ".join(tail)))
         if not os.path.exists(WS_OUT_WSL) or os.path.getsize(WS_OUT_WSL) < 1000:
             raise RuntimeError("抓包失败：" + " | ".join(tail))
         job.update(state="decoding", msg="解码牌谱…")
@@ -172,6 +180,10 @@ def import_game(url, job):
         if r.returncode != 0 or not os.path.exists(paipu):
             raise RuntimeError("解码失败：" + (r.stderr or r.stdout)[-400:])
         doc = json.load(open(paipu, encoding="utf-8"))
+        got_uuid = (doc.get("head") or {}).get("uuid")
+        if got_uuid != uuid:
+            os.remove(paipu)
+            raise RuntimeError("抓到的牌谱 uuid 不匹配：请求 %s，实际 %s" % (uuid, got_uuid))
         accounts = (doc.get("head") or {}).get("accounts") or []
         me = None
         for a in accounts:

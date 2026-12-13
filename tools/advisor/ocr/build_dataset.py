@@ -15,6 +15,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
+DATA = Path(__file__).resolve().parents[1] / "data" / "ocr"
+
 from .slots import crop, find_slots, load_rgb
 
 SUITS = "mps"
@@ -35,7 +37,7 @@ def key(t: str):
     return (3, HONORS.index(c), 0)
 
 
-def build(session: Path, out: Path, debug: str | None, limit: int = 0) -> None:
+def build(session: Path, out: Path, debug: str | None, limit: int = 0, check: bool = False) -> None:
     frames = session / "frames"
     X, Y, names = [], [], []
     made = 0
@@ -46,15 +48,35 @@ def build(session: Path, out: Path, debug: str | None, limit: int = 0) -> None:
         action = canon(d.get("action") or "")
         if len(hand) not in (13, 14) or action not in CLS:
             continue
-        labels = sorted(hand, key=key)
-        if len(hand) == 14:
-            rest = list(hand)
-            rest.remove(action)
-            labels = sorted(rest, key=key) + [action]
         img = load_rgb(frames / f"{jp.stem}.jpg")
         slots = find_slots(img, n_expected=len(hand))
         if len(slots) != len(hand):
             continue
+        if check:
+            try:
+                import torch
+                from .train import Net
+                _ck = torch.load(DATA / "hand_cnn.pt", map_location="cpu")
+                _net = Net(len(_ck["classes"])); _net.load_state_dict(_ck["state"]); _net.eval()
+                _x = torch.from_numpy(np.stack([crop(img, s) for s in slots]).astype(np.float32) / 255).permute(0, 3, 1, 2)
+                with torch.no_grad():
+                    _pr = [_ck["classes"][i] for i in _net(_x).argmax(1).tolist()]
+                if action not in _pr:
+                    continue
+            except Exception:
+                pass
+        labels = sorted(hand, key=key)
+        if len(hand) == 14:
+            rest = list(hand)
+            rest.remove(action)
+            ys = [s[1] for s in slots]
+            med = sorted(ys)[len(ys) // 2]
+            if slots[0][1] < med - 25:
+                labels = [action] + sorted(rest, key=key)
+            elif slots[-1][1] < med - 25:
+                labels = sorted(rest, key=key) + [action]
+            else:
+                labels = sorted(rest, key=key) + [action]
         for slot, t in zip(slots, labels):
             X.append(crop(img, slot))
             Y.append(CLS[t])
@@ -82,8 +104,9 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--debug", default=None)
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--check", action="store_true", help="用旧模型过滤：必须能读到 action 牌")
     a = ap.parse_args()
-    build(Path(a.session), Path(a.out), a.debug, a.limit)
+    build(Path(a.session), Path(a.out), a.debug, a.limit, a.check)
     return 0
 
 
