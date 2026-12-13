@@ -52,7 +52,7 @@ async function load() {
     const call = r.stats && r.stats.n_call;
     const hitCall = r.stats && r.stats.hit_call;
     return `<div class="row">
-      <a class="main" href="/play.html?uuid=${r.uuid}">
+      <a class="main" href="/index.html?uuid=${r.uuid}">
         <div class="players">${r.players.map(p => p.name).join(' · ')}
           <span class="u">${r.uuid} · ${r.imported_at || ''}</span></div>
       </a>

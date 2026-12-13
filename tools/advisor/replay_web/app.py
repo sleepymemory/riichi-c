@@ -206,6 +206,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=ROOT, **kw)
 
+    def end_headers(self):
+        # 静态页/脚本不缓存，改完刷新即可生效
+        if not self.path.startswith("/api/"):
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        super().end_headers()
+
     def _json(self, obj, code=200):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -220,6 +226,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if u.path == "/":
             self.send_response(302)
             self.send_header("Location", "/games.html")
+            self.end_headers()
+            return
+        if u.path in ("/play.html", "/play"):
+            self.send_response(302)
+            self.send_header("Location", "/index.html" + (("?" + u.query) if u.query else ""))
             self.end_headers()
             return
         if u.path == "/api/games":
