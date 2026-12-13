@@ -328,26 +328,35 @@ function renderTurns() {
     const a = G.steps[i].adv;
     const st = G.steps[i].st || {};
     const ky = ["東", "南", "西", "北"][st.chang || 0] + ((st.ju || 0) + 1) + "局";
-    const top = a.top[0] ? a.top[0][0] : "?";
-    const q = a.top[0] ? a.top[0][1] : 0;
     const d = document.createElement("div");
     d.className = "turn";
     d.dataset.step = String(i);
+    let mid, qtxt;
+    if (a.mode === "call") {
+      const kind = { chi: "吃", pon: "碰", daiminkan: "大明杠", ankan: "暗杠", kakan: "加杠" }[a.kind] || "鸣";
+      mid = '<span class="tile">' + kind + " " + a.actual + '</span><span class="arrow">vs 过</span>';
+      qtxt = a.delta == null ? "—" : (a.delta >= 0 ? "+" : "") + a.delta.toFixed(2);
+    } else {
+      const top = a.top && a.top[0] ? a.top[0][0] : "?";
+      const q = a.top && a.top[0] ? a.top[0][1] : 0;
+      mid = '<span class="tile">' + a.actual + '</span><span class="arrow">→</span>' +
+        '<span class="tile">' + top + '</span>';
+      qtxt = (!a.ok && a.delta != null) ? "Δ " + a.delta.toFixed(2)
+        : (q >= 0 ? "+" : "") + q.toFixed(2);
+    }
     d.innerHTML = '<span class="n">' + (n + 1) + '</span>' +
-      '<span class="k">' + ky + '</span>' +
-      '<span class="tile">' + a.actual + '</span>' +
-      '<span class="arrow">→</span>' +
-      '<span class="tile">' + top + '</span>' +
+      '<span class="k">' + ky + '</span>' + mid +
       '<span class="' + (a.ok ? 'ok' : 'no') + '">' + (a.ok ? '✓' : '✗') + '</span>' +
-      '<span class="q">' + (!a.ok && a.delta != null ? 'Δ ' + a.delta.toFixed(2) : (q >= 0 ? '+' : '') + q.toFixed(2)) + '</span>';
+      '<span class="q">' + qtxt + '</span>';
     d.onclick = () => setIdx(i);
     box.appendChild(d);
   });
   const st = G.advice_stats;
   if (st) {
-    document.getElementById("stats").innerHTML =
-      "共 <b>" + st.n + "</b> 手 · 与模型一致 <b>" + st.hit + "</b>（<b>" +
+    let txt = "打牌 <b>" + st.n + "</b> 手 · 一致 <b>" + st.hit + "</b>（<b>" +
       (st.rate * 100).toFixed(1) + "%</b>）";
+    if (st.n_call) txt += " · 鸣牌 <b>" + st.hit_call + "/" + st.n_call + "</b>";
+    document.getElementById("stats").innerHTML = txt;
   }
   markTurn();
 }

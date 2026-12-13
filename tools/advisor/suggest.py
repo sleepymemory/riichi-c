@@ -48,6 +48,8 @@ def suggest_state(eng, sess, state: dict, top: int = 5) -> dict:
         "top": [(_tile_name(i), float(q[i])) for i in legal[:top]],
         "special": [],
         "qmap": {_tile_name(i): float(q[i]) for i in legal},
+        "q_all": [float(x) for x in q],
+        "mask": [int(x) for x in mask],
         "q_span": float(q[legal[0]] - q[legal[-1]]) if legal else 0.0,
     }
     for i, name in ((37, "立直"), (38, "吃"), (39, "吃"), (40, "吃"), (41, "碰"),
