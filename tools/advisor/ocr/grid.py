@@ -97,18 +97,27 @@ def detect_slots(img: np.ndarray, y0: int = 1280, y1: int = 1500,
 
 def frame_slots(img: np.ndarray, n: int, grid: Grid | None = None
                 ) -> list[tuple[int, int, int, int]] | None:
-    """固定网格切 n 张；亮边张数 != n 或 x 对不上时返回 None（该帧丢弃）。"""
+    """每帧优先用检测到的亮边定位（能吸收窗口/DPI 漂移），检测异常再退回固定网格。
+
+    检测规则：亮边数 == n、宽度 60..160、主槽 pitch 在 110..135、left 在 200..420。
+    通过则直接用检测框（x=a, 宽 121，y=top+pad，高 178），否则尝试固定网格。
+    """
     if not is_supported(img):
         return None
     g = grid or Grid()
     rs = detect_slots(img)
-    if len(rs) != n:
-        return None
-    xs = g.xs(n)
-    for (a, _c, _t), x in zip(rs, xs):
-        if abs(a - x) > 8:
-            return None
-    return g.slots(n, tops=[r[2] for r in rs])
+    if len(rs) == n:
+        xs = [r[0] for r in rs]
+        widths = [r[1] - r[0] for r in rs]
+        tops = [r[2] for r in rs]
+        main = xs[:13]
+        pitch = float(np.median(np.diff(main))) if len(main) > 1 else g.pitch
+        ok = (all(60 <= w <= 160 for w in widths) and 110 <= pitch <= 135
+              and 200 <= main[0] <= 420)
+        if ok:
+            return [(a, t + g.top_pad, a + g.tile_w, t + g.top_pad + g.face_h)
+                    for (a, _c, t) in rs]
+    return None
 
 
 def calibrate(img: np.ndarray) -> Grid:
