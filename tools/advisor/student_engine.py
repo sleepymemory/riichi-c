@@ -304,8 +304,11 @@ def main() -> int:
                 st["me"] = me
                 st["phase"] = tr.phase
                 _nm = len(st.get("melds", [[]]*4)[me])
-                if _nm >= 3 and len(st.get("hand") or []) <= 5:
+                if os.environ.get("SE_GUARD", "0") != "0" and _nm >= 3 and len(st.get("hand") or []) <= 5:
                     raise ValueError("skip risky 3-meld state (C segfault)")
+                if os.environ.get("SE_DUMP"):
+                    with open("/tmp/se_state.json", "w") as f:
+                        json.dump(st, f, ensure_ascii=False)
                 obs, mask, cans = bridge.encode_state(eng, st)
                 bits = 0
                 for i, v in enumerate(mask):

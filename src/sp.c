@@ -557,6 +557,10 @@ static void draw_values_slow(sp_ctx *c, sp_state *st, int8_t shanten,
             sum_required += draws[k].count;
         }
     }
+    /* 剩余牌山不足：需要的牌数超过可选摸牌数，SP 无定义，返回 0 兜底。 */
+    if (sum_required > c->tsumos_left || sum_required > RP_SP_MAX_TILES_LEFT) {
+        return;
+    }
     not_tsumo_row = c->not_tsumo[sum_required];
 
     for (k = 0; k < n_draw; k++) {
