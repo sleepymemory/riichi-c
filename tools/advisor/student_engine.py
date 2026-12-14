@@ -279,6 +279,7 @@ def main() -> int:
     tr = Tracker(me)
     out = sys.stdout
     n_kyoku = 0
+    kyoku_rows: list[list[float]] = []
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -340,6 +341,13 @@ def main() -> int:
                           st.get("hand"), st.get("melds")), file=sys.stderr, flush=True)
         if ev.get("type") == "start_kyoku":
             n_kyoku += 1
+            try:
+                _g = {"E": 0, "S": 4, "W": 8, "N": 12}.get(str(ev.get("bakaze")), 0)
+                _g += int(ev.get("kyoku", 1)) - 1
+                _sc = [float(x) / 25000.0 for x in (ev.get("scores") or [25000] * 4)]
+                kyoku_rows.append([_g, int(ev.get("honba", 0)), int(ev.get("kyotaku", 0))] + _sc)
+            except Exception:
+                pass
         ev_out = locals().get("ev_out")
         if ev_out is None:
             ev_out = {"type": "none"}
@@ -351,8 +359,26 @@ def main() -> int:
             with open("/tmp/se_out.log", "a") as f:
                 f.write(json.dumps(ev_out, ensure_ascii=False) + "\n")
     uniform = [[0.25, 0.25, 0.25, 0.25] for _ in range(4)]
-    out.write(json.dumps({"model_tag": "riichi_dagger_v4",
-                          "phi_matrix": [uniform for _ in range(max(1, n_kyoku))]}) + "\n")
+    phis = None
+    grp_path = os.environ.get("SE_GRP", "build/models/grp.pth")
+    if kyoku_rows and os.path.exists(grp_path):
+        try:
+            import torch
+            from tools.advisor.train_grp import GRP
+            ck = torch.load(grp_path, map_location="cpu")
+            m = GRP(ck.get("hidden", 64), ck.get("layers", 2)); m.load_state_dict(ck["state_dict"]); m.eval()
+            phis = []
+            with torch.no_grad():
+                for k in range(1, len(kyoku_rows) + 1):
+                    x = torch.tensor([kyoku_rows[:k]], dtype=torch.float32)
+                    mat = m.matrix(m(x, torch.tensor([k])))[0]
+                    phis.append(mat.tolist())
+        except Exception as e:  # noqa: BLE001
+            print(f"GRP failed: {e}", file=sys.stderr, flush=True)
+            phis = None
+    if not phis:
+        phis = [uniform for _ in range(max(1, n_kyoku))]
+    out.write(json.dumps({"model_tag": "riichi_dagger_v4", "phi_matrix": phis}) + "\n")
     out.flush()
     return 0
 
