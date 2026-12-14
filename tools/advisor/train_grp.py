@@ -22,7 +22,7 @@ PERMS = torch.tensor(list(permutations(range(4))), dtype=torch.long)
 
 
 class GRP(nn.Module):
-    def __init__(self, hidden=64, layers=2, inp=7):
+    def __init__(self, hidden=64, layers=2, inp=8):
         super().__init__()
         self.rnn = nn.GRU(inp, hidden, layers, batch_first=True)
         self.fc = nn.Sequential(
@@ -115,7 +115,7 @@ def main(argv=None):
             best = acc
             Path(a.out).parent.mkdir(parents=True, exist_ok=True)
             torch.save({"state_dict": model.state_dict(), "hidden": 64, "layers": 2,
-                        "inp": 7, "val_perm_acc": acc, "val_rank_acc": marg}, a.out)
+                        "inp": 8, "val_perm_acc": acc, "val_rank_acc": marg}, a.out)
     print("saved", a.out, "best_perm_acc", best)
 
 

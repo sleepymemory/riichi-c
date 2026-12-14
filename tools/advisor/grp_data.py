@@ -54,8 +54,8 @@ def parse(path: Path):
             started = True
             scores = [int(x) for x in e.get("scores") or scores]
             g = GRAND.get(e.get("bakaze"), 0) + int(e.get("kyoku", 1)) - 1
-            rows.append([g, int(e.get("honba", 0)), int(e.get("kyotaku", 0))] +
-                        [s / 25000.0 for s in scores])
+            rows.append([g, int(e.get("honba", 0)), int(e.get("kyotaku", 0)),
+                         int(e.get("oya", 0))] + [s / 25000.0 for s in scores])
         elif t in ("hora", "ryukyoku"):
             d = e.get("deltas")
             if d:
@@ -81,6 +81,7 @@ def main(argv=None):
                 break
     files = files[: a.files]
 
+    rng = np.random.default_rng(0)
     X, L, P = [], [], []
     for k, f in enumerate(files):
         r = parse(f)
@@ -88,14 +89,19 @@ def main(argv=None):
             continue
         rows, perm = r
         rows = rows[: a.max_len]
-        X.append(np.asarray(rows, dtype=np.float32))
-        L.append(len(rows))
-        P.append(perm)
+        Lg = len(rows)
+        ks = {1, Lg}
+        while len(ks) < min(4, Lg):
+            ks.add(int(rng.integers(1, Lg + 1)))
+        for kk in sorted(ks):
+            X.append(np.asarray(rows[:kk], dtype=np.float32))
+            L.append(kk)
+            P.append(perm)
         if k and k % 20000 == 0:
             print(f"{k}/{len(files)} games={len(X)}", flush=True)
     n = len(X)
     L = np.asarray(L, dtype=np.int64)
-    Xp = np.zeros((n, a.max_len, 7), dtype=np.float32)
+    Xp = np.zeros((n, a.max_len, 8), dtype=np.float32)
     for i, x in enumerate(X):
         Xp[i, : len(x)] = x
     np.savez_compressed(a.out, X=Xp, L=L, P=np.asarray(P, dtype=np.int64))
