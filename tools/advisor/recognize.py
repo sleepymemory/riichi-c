@@ -52,11 +52,13 @@ def _boxes(slots):
 
 
 class Recognizer:
-    def __init__(self, model: str | Path | None = None, glyphs: str | Path | None = None):
+    def __init__(self, model: str | Path | None = None, glyphs: str | Path | None = None,
+                 tile_model: str | Path | None = None):
         if model is None:
             p1 = DATA / "tiles_v1.pt"
             model = (p1 if p1.exists() else DATA / "hand_cnn_v6.pt") if (p1.exists() or (DATA / "hand_cnn_v6.pt").exists()) else DATA / "hand_cnn.pt"
         self.clf = Classifier(model)
+        self.tile_clf = Classifier(tile_model) if tile_model else self.clf
         self.ocr = None
         gp = Path(glyphs) if glyphs else DATA / "glyphs.npz"
         if gp.exists():
@@ -65,6 +67,10 @@ class Recognizer:
                 self.ocr = GlyphOCR(gp)
             except Exception as exc:  # 模板库缺字段时不致命
                 print(f"[recognize] glyphs disabled: {exc}")
+
+    def _tile_names(self, crops):
+        names, probs, _ = self.tile_clf.predict(crops)
+        return names, probs
 
     def _names(self, crops):
         names, probs, _ = self.clf.predict(crops)
@@ -104,7 +110,7 @@ class Recognizer:
                 continue
             rot = ROT[side]
             crops = [prepare(img[s[1]:s[3], s[0]:s[2]], rot=rot) for (s, _) in slots]
-            names, probs = self._names(crops)
+            names, probs = self._tile_names(crops)
             out[side] = names
             conf[side] = float(np.mean(probs.max(1))) if probs is not None and len(probs) else 0.0
         return out, conf
@@ -130,7 +136,7 @@ class Recognizer:
                                 ROT[side] + 180, ROT[side])
                     best = None
                     for rr in rots:
-                        n, pr, _ = self.clf.predict([prepare(crop, rot=rr)])
+                        n, pr, _ = self.tile_clf.predict([prepare(crop, rot=rr)])
                         v = float(pr.max(1)[0])
                         if best is None or v > best[1]:
                             best = (n[0], v)
