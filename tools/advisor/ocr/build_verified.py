@@ -2,7 +2,7 @@
 
 与旧 build_dataset.py 的区别：
   - 切图走固定网格（grid.frame_slots），检测到的亮边只用于校验张数/取牌顶 y；
-  - 标签 = 雀魂屏幕顺序（13 张 sorted；14 张 sorted(hand[:-1])+[drawn]；
+  - 标签 = 对局屏幕顺序（13 张 sorted；14 张 sorted(hand[:-1])+[drawn]；
     庄家起手 14 张 = sorted(hand)，最后一张在右侧独立槽）；
   - 每个候选帧要求：张数一致、tiles_v1 整手 multiset 与牌谱完全一致、
     摸牌位/动作牌校验通过；不满足的帧丢弃并记原因。

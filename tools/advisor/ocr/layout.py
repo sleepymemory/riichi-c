@@ -1,4 +1,4 @@
-"""雀魂客户端截图布局（2586x1511 基准分辨率）与牌面检测。
+"""对局客户端截图布局（2586x1511 基准分辨率）与牌面检测。
 
 坐标全部由 2026-12-13 的 session（ms-2026-12-13-1218）实测：
 - 手牌：13 张从 x=311 起，牌宽 121、节距 127.2；第 14 张（摸牌）在 x≈1995，
@@ -326,8 +326,29 @@ def river_tiles(img, side):
 
 
 def river_slots(img, side):
-    """兼容旧接口：返回牌面 box 列表（已按读取顺序）。"""
-    return river_tiles(img, side)
+    """固定格位 + 亮度判存在：比连通域稳（旋转/空洞/遮挡都不影响计数）。
+
+    空格位与「被鸣走的空洞」都不亮，天然只保留打出的牌；
+    i 的顺序由 RIVER_GEOM 的 dx/dy 方向决定，与 river_tiles 一致。
+    """
+    arr = _as_arr(img)
+    gp = RIVER_GEOM[side]
+    boxes = []
+    for i in range(18):
+        row, col = _rc(side, i)
+        x = int(round(gp["x0"] + col * gp["dx"]))
+        y = int(round(gp["y0"] + row * gp["dy"]))
+        x0, y0 = max(0, x), max(0, y)
+        x1, y1 = min(arr.shape[1], x + gp["w"]), min(arr.shape[0], y + gp["h"])
+        if x1 - x0 < 30 or y1 - y0 < 30:
+            continue
+        box = arr[y0 + 6:y1 - 6, x0 + 6:x1 - 6]
+        if box.size == 0:
+            continue
+        m = (box.min(axis=2) > 150) & ((box.max(axis=2) - box.min(axis=2)) < 70)
+        if float(m.mean()) > 0.35:
+            boxes.append((x0, y0, x1, y1))
+    return boxes
 
 
 def meld_slots(img, side):

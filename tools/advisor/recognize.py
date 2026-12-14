@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""整桌识别器：输入一张 2586x1511 的雀魂客户端截图，输出 JSON。
+"""整桌识别器：输入一张 2586x1511 的对局客户端截图，输出 JSON。
 
     python -m tools.advisor.recognize --image shot.jpg --json out.json
 

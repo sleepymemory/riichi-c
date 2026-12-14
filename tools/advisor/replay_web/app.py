@@ -3,7 +3,7 @@
 
 用法：
   python3 tools/advisor/replay_web/app.py --port 8765
-打开 http://localhost:8765 进入牌谱列表；粘贴雀魂牌谱链接即可导入分析。
+打开 http://localhost:8765 进入牌谱列表；粘贴对局牌谱链接即可导入分析。
 """
 import argparse
 import http.server
@@ -197,7 +197,7 @@ def import_game(url, job):
                     seen_self = True
                     me = a.get("seat")
         if me is None and seen_self:
-            # 雀魂「自己的牌谱」：自己的 seat 为 None，视角座位是 0
+            # 对局「自己的牌谱」：自己的 seat 为 None，视角座位是 0
             me = 0
         if me is None:
             raise RuntimeError("牌谱里找不到「里的神」/19421607")

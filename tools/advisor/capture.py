@@ -1,10 +1,10 @@
 """打牌时用：按热键截一张牌桌，落盘为 fNNNN.png + 侧车 json。
 
 用法（在跑客户端的那台机器上）：
-  python3 tools/advisor/capture.py --name 2026-12-11-a --window "雀魂"
+  python3 tools/advisor/capture.py --name 2026-12-11-a --window "对局"
   python3 tools/advisor/capture.py --name 2026-12-11-a --region 100,80,1600,1000
   python3 tools/advisor/capture.py --name test --fullscreen
-  python3 tools/advisor/capture.py --name test --window 雀魂 --once   # 只截一张，自检布局
+  python3 tools/advisor/capture.py --name test --window 对局 --once   # 只截一张，自检布局
 
 热键默认 F8；每按一次 = 一个决策点的一帧。按 F9 结束。
 没装 pynput 时退化为"终端里按回车截图、输入 q 退出"。
@@ -214,7 +214,7 @@ def main(argv=None) -> int:
     ap.add_argument("--root", default=str(Path(__file__).parent / "data"), help="会话根目录")
     ap.add_argument("--name", default=time.strftime("%Y-%m-%d-%H%M%S"), help="会话名")
     ap.add_argument("--region", type=parse_region, default=None, help="截图区域 x,y,w,h；省略则全屏")
-    ap.add_argument("--window", default="", help="按窗口标题（子串）抓客户区，例如 --window 雀魂（Windows）")
+    ap.add_argument("--window", default="", help="按窗口标题（子串）抓客户区，例如 --window 对局（Windows）")
     ap.add_argument("--fullscreen", action="store_true", help="全屏截图（默认）")
     ap.add_argument("--hotkey", default="f8", help="截图热键，例如 f8")
     ap.add_argument("--once", action="store_true", help="只截一张后退出")

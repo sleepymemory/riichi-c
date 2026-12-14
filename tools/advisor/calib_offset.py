@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""用「决策前帧的手牌槽位数」校准 雀魂牌谱 passed 与录屏壁钟的偏移。
+"""用「决策前帧的手牌槽位数」校准 对局牌谱 passed 与录屏壁钟的偏移。
 
 用法:
   python3 -m tools.advisor.calib_offset <paipu.json> --session <dir> [--me N]

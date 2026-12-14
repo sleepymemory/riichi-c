@@ -3,7 +3,7 @@
 每张帧 sidecar（frames/*.json）里：
   auto.hand  = 该决策时刻的手牌（字符串列表，13 或 14 张；赤五记为 5mr/5pr/5sr）
   action     = 自己打出的牌
-标签顺序 = 雀魂自动理牌顺序（m1..m9, p1..p9, s1..s9, 东南西北白发中，
+标签顺序 = 对局自动理牌顺序（m1..m9, p1..p9, s1..s9, 东南西北白发中，
 赤五排在对应数字位置）；摸到的牌单独摆在最右，所以 14 张时 = sorted(13 张) + [打出的牌]。
 """
 from __future__ import annotations
@@ -52,7 +52,7 @@ def build(session: Path, out: Path, debug: str | None, limit: int = 0, check: bo
         slots = find_slots(img, n_expected=len(hand))
         if len(slots) != len(hand):
             continue
-        # 雀魂手牌不保证排序（按摸牌顺序摆放），因此标签必须按 auto.hand 原顺序，
+        # 对局手牌不保证排序（按摸牌顺序摆放），因此标签必须按 auto.hand 原顺序，
         # 不能再 sorted —— 否则槽位（从左到右）与牌面错位。
         labels = list(hand)
         if len(hand) == 14:

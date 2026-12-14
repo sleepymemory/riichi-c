@@ -1,6 +1,6 @@
-"""雀魂 paipu → tenhou.net/6 日志（给 mjai-reviewer 用）。
+"""对局 paipu → tenhou.net/6 日志（给 mjai-reviewer 用）。
 
-mjai-reviewer 只吃 tenhou6 JSON；这里把雀魂 actions 流（经 paipu.Parser 重建）
+mjai-reviewer 只吃 tenhou6 JSON；这里把对局 actions 流（经 paipu.Parser 重建）
 翻译成 tenhou6 的每局结构：meta/scores/dora/ura + 四家 haipai/takes/discards + results。
 
 用法：
@@ -138,7 +138,7 @@ class Konv:
             others.remove(called)
             cur["takes"][ev.seat].append("c" + called + "".join(others))
         elif k == "pon" and len(ev.tiles) == 4:
-            # 部分雀魂牌谱把大明杠编码成 type=1 的 4 张牌
+            # 部分对局牌谱把大明杠编码成 type=1 的 4 张牌
             pos = pos_of_kan(ev.seat, ev.target)
             tiles = [tcode(t) for t in ev.tiles]
             s = ""

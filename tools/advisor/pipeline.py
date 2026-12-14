@@ -1,4 +1,4 @@
-"""一条命令跑完：雀魂牌谱 + 截图会话 → 每帧的 auto 标签。
+"""一条命令跑完：对局牌谱 + 截图会话 → 每帧的 auto 标签。
 
 用法：
   python3 -m tools.advisor.pipeline paipu.json --session data/session_xxx --me 2
@@ -144,7 +144,7 @@ def bridge_encode(eng, state: dict):
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="雀魂牌谱 → 截图 auto 标签")
+    ap = argparse.ArgumentParser(description="对局牌谱 → 截图 auto 标签")
     ap.add_argument("paipu")
     ap.add_argument("--session", required=True)
     ap.add_argument("--me", type=int, default=0, help="自己的座位 0..3（牌谱里的绝对座位）")

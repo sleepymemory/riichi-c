@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""雀魂 WS 帧 -> paipu JSON（与浏览器导出同构：head + data.actions）。
+"""对局 WS 帧 -> paipu JSON（与浏览器导出同构：head + data.actions）。
 
 输入是 win_cdp_ws.ps1 抓的帧 JSON 列表（每项 {opcode,len,data(base64)}），
 取最大的一帧（GameDetailRecords），用 liqi_pb2 解码成 actions。

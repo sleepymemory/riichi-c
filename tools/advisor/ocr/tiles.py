@@ -25,7 +25,7 @@ def canon(t: str) -> str:
 
 
 def sort_key(t: str):
-    """雀魂理牌顺序：m→p→s→字，同点数赤五在前。"""
+    """对局理牌顺序：m→p→s→字，同点数赤五在前。"""
     c = canon(t)
     if len(c) == 2 and c[1] in SUITS:
         return (SUITS.index(c[1]), int(c[0]), 0 if t in RED else 1)

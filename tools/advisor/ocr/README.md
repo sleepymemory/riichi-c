@@ -1,4 +1,4 @@
-# 雀魂画面识别（recognize）
+# 对局画面识别（recognize）
 
 输入一张 2586×1511 的客户端截图，输出整桌状态 JSON；纯 CPU，稳态约 60–150 ms/帧
 （`tiles_v1.pt` 的 CNN 只占 3–5 ms，主要开销在牌面/牌河的图像扫描）。
@@ -28,7 +28,7 @@ PYTHONPATH=. python3 tools/advisor/recognize.py \
 - `ocr/layout.py`：几何常量与牌面切分（手牌、牌河、副露、宝牌、中央圆盘、牌桌判定）。
 - `ocr/tiles.py`：37 类牌 CNN（34 + 赤五），`prepare()` 做旋转/缩放/归一化，`Classifier.predict()` 批量推理。
 - `ocr/glyphs.py`：中央圆盘的数字/场风 OCR（点数、局数、余牌、宝牌指示），模板库 `data/ocr/glyphs.npz`。
-- `ocr/paipu_state.py`：把雀魂牌谱重放成“每帧可见状态”序列（手牌、四家河、副露、点数、局数、余牌）。
+- `ocr/paipu_state.py`：把对局牌谱重放成“每帧可见状态”序列（手牌、四家河、副露、点数、局数、余牌）。
 - `ocr/offset.py`：用识别结果 × 牌谱自校准 `delta = state_abs - frame_ts`；`pipeline --auto-offset` 用 `-delta`。
 - `ocr/expand_dataset.py`：用「识别 + 牌谱一致性」自动给 session 打标签，产出 `hand_v1.npz/river_v1.npz/labels_v1.json`。
 - `ocr/train_tiles.py`：训练 37 类牌 CNN（手牌 96×64 + 牌河 48×64 两种尺寸，数据增强 ±2px/亮度/对比度）。

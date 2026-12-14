@@ -1,4 +1,4 @@
-"""雀魂牌谱（paipu JSON）解析：动作流 → 事件流 + 每个决策点的状态。
+"""对局牌谱（paipu JSON）解析：动作流 → 事件流 + 每个决策点的状态。
 
 只做「结构解析 + 状态重建」，不做观测编码（交给 bridge.py）。输出：
 - decisions：轮到自己做决定的每个时刻（打牌/立直/吃碰杠/和牌），
@@ -6,7 +6,7 @@
 - events：按时间排序的事件流，可导出为 mjai JSONL 复用现有工具；
 - 每个决策点带绝对时间（head.start_time + passed），供 align.py 对齐截图。
 
-支持的牌谱版本：2021-07-28 之后的 `actions` 格式（雀魂当前导出）。
+支持的牌谱版本：2021-07-28 之后的 `actions` 格式（对局当前导出）。
 旧版 `records` 格式会明确报错。
 
 用法：
@@ -35,7 +35,7 @@ class PaipuError(ValueError):
 # ---------------------------------------------------------------- 基础工具
 
 def clean_tile(t) -> str:
-    """雀魂牌面 → schema 牌面：'0m'→'5mr'，去掉明牌后缀 't'。"""
+    """对局牌面 → schema 牌面：'0m'→'5mr'，去掉明牌后缀 't'。"""
     t = str(t or "").strip()
     if not t:
         raise PaipuError("空牌面")
@@ -44,7 +44,7 @@ def clean_tile(t) -> str:
     if t and t[0] == "0":
         return "5" + t[1] + "r"
     if len(t) == 2 and t[1] == "z" and t[0] in "1234567":
-        # 雀魂字牌：1z..7z = 东/南/西/北/白/发/中
+        # 对局字牌：1z..7z = 东/南/西/北/白/发/中
         return "ESWNPFC"[int(t[0]) - 1]
     return t
 
@@ -263,7 +263,7 @@ class Parser:
         })
 
     def _update_dora(self, doras) -> None:
-        """雀魂的 doras 有时是完整列表、有时只给新翻的牌，按长度合并。"""
+        """对局的 doras 有时是完整列表、有时只给新翻的牌，按长度合并。"""
         if not doras:
             return
         tiles = [clean_tile(x) for x in doras if x]
@@ -386,7 +386,7 @@ class Parser:
                  hules[0] if hules else {})
         seat = int(h.get("seat", -1))
         zimo = bool(h.get("zimo"))
-        # 雀魂 ron 的 hule 可能没 seat 字段，用 lines 的首个二元组 (who, from)。
+        # 对局 ron 的 hule 可能没 seat 字段，用 lines 的首个二元组 (who, from)。
         target = -1 if zimo else (self.last_discard_seat or -1)
         lines = h.get("lines") or []
         if lines and isinstance(lines[0], str) and len(lines[0]) >= 2:
@@ -479,8 +479,8 @@ def _extract_actions(doc: dict) -> list[dict]:
                 return inner["actions"]
             if isinstance(inner.get("records"), list):
                 raise PaipuError("这是 2021-07 之前的旧 records 格式，暂不支持；"
-                                 "请在雀魂客户端重新导出/另存牌谱")
-    raise PaipuError("找不到 data.actions（不是雀魂牌谱 JSON？）")
+                                 "请在对局客户端重新导出/另存牌谱")
+    raise PaipuError("找不到 data.actions（不是对局牌谱 JSON？）")
 
 
 def load_doc(doc: dict, me: int = 0, start_time: float | None = None) -> Parser:
@@ -493,7 +493,7 @@ def load(path: str, me: int = 0, start_time: float | None = None) -> Parser:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="雀魂 paipu → 决策点/事件/mjai")
+    ap = argparse.ArgumentParser(description="对局 paipu → 决策点/事件/mjai")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_info = sub.add_parser("info", help="打印基本信息与警告")
