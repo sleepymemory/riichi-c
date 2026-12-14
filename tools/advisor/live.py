@@ -64,8 +64,8 @@ class Tracker:
         # 手牌：13/14 且连续两帧一致才采用
         hand = sorted(base(t) for t in r["hand"])
         prev = getattr(self, "_hand", None)
-        conf = float(r.get("confidence") or 0.0)
-        if len(hand) in (13, 14) and (hand == prev or conf >= 0.995):
+        conf = float(r.get("hand_confidence") or 0.0)
+        if len(hand) in (13, 14) and (prev is None or hand == prev or conf >= 0.85):
             st["hand"] = hand
         self._hand = hand
         st["phase"] = 1 if len(st["hand"]) == 14 else 0
@@ -85,10 +85,14 @@ class Tracker:
             if len(melds) > len(st["melds"][k]):
                 st["melds"][k] = melds
 
-        if r.get("dora"):
-            st["dora"] = [base(t) for t in r["dora"]]
+        if r.get("dora_indicators"):
+            st["dora"] = [base(t) for t in r["dora_indicators"]]
         rnd = r.get("round") or {}
-        for key in ("bakaze", "kyoku", "honba", "kyotaku", "wall_left"):
+        bk = {"東": "E", "南": "S", "西": "W", "北": "N",
+              "E": "E", "S": "S", "W": "W", "N": "N"}.get(str(rnd.get("bakaze") or ""), None)
+        if bk:
+            st["bakaze"] = bk
+        for key in ("kyoku", "honba", "kyotaku", "wall_left"):
             if rnd.get(key) is not None:
                 st[key] = rnd[key]
         if r.get("scores") and all(s is not None for s in r["scores"]):

@@ -165,9 +165,15 @@ def snapshot_from_state(st: dict) -> Snapshot:
             if i >= 40:
                 break
             sk = s.kawa[rp_ * 40 + i]
-            sk.tile = tile_id(r["tile"])
-            sk.tsumogiri = int(bool(r.get("tsumo", False)))
-            sk.riichi = int(bool(r.get("riichi", False)))
+            if isinstance(r, dict):
+                sk.tile = tile_id(r["tile"])
+                sk.tsumogiri = int(bool(r.get("tsumo", False)))
+            else:
+                sk.tile = tile_id(r)
+                sk.tsumogiri = 0
+                sk.riichi = 0
+            if isinstance(r, dict):
+                sk.riichi = int(bool(r.get("riichi", False)))
         s.n_kawa[rp_] = min(len(river), 40)
 
     for i, t in enumerate(st.get("dora", [])):
