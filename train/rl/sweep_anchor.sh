@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 锚定强度扫描：同一批 rl3 自对弈日志，只改 anchor/lr，各 8000 步后评测 120 局。
 set -u
-cd /home/process/dsh_Workspace/projects/game/mortal-c
+cd "$(dirname "$0")/../.."
 export MORTAL_SRC=${MORTAL_SRC:-$HOME/repo/Mortal/Mortal}
 export PYTHONUNBUFFERED=1
 mkdir -p build/sweep

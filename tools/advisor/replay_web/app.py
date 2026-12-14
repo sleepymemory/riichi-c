@@ -31,10 +31,19 @@ GAMES_DIR = os.path.join(DATA, "games")
 INDEX = os.path.join(GAMES_DIR, "index.json")
 os.makedirs(GAMES_DIR, exist_ok=True)
 
-PS = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
-WS_PS1 = r"C:\Users\Guoch\AppData\Local\Temp\win_ws3.ps1"
-WS_OUT = r"C:\Users\Guoch\AppData\Local\Temp\ws_import.json"
-WS_OUT_WSL = "/mnt/c/Users/Guoch/AppData/Local/Temp/ws_import.json"
+WIN_USER = os.environ.get("WIN_USER", "Guoch")
+WIN_TEMP_WIN = os.environ.get(
+    "WIN_TEMP", rf"C:\Users\{WIN_USER}\AppData\Local\Temp"
+)
+WIN_TEMP_WSL = os.environ.get(
+    "WIN_TEMP_WSL", f"/mnt/c/Users/{WIN_USER}/AppData/Local/Temp"
+)
+PS = os.environ.get(
+    "PS_EXE", "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+)
+WS_PS1 = os.environ.get("WS_PS1", rf"{WIN_TEMP_WIN}\win_ws3.ps1")
+WS_OUT = os.environ.get("WS_OUT", rf"{WIN_TEMP_WIN}\ws_import.json")
+WS_OUT_WSL = os.environ.get("WS_OUT_WSL", f"{WIN_TEMP_WSL}/ws_import.json")
 ME_ACCOUNT_ID = 19421607
 ME_NICK = "里的神"
 

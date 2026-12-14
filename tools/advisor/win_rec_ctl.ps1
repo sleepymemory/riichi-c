@@ -1,10 +1,10 @@
 param([string]$Action = "status", [string]$Dir = "", [int]$PeriodMs = 500, [int]$Seconds = 21600)
 
 $ErrorActionPreference = 'SilentlyContinue'
-$base = 'C:\Users\Guoch\dsh_sessions'
+$base = if ($env:WIN_REC_BASE) { $env:WIN_REC_BASE } else { Join-Path $env:USERPROFILE 'dsh_sessions' }
 $pidFile = Join-Path $base 'rec.pid'
 $dirFile = Join-Path $base 'rec.dir'
-$rec = 'C:\Users\Guoch\AppData\Local\Temp\win_rec.ps1'
+$rec = Join-Path $env:TEMP 'win_rec.ps1'
 
 function Get-RecProcs {
     Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'powershell.exe' -and $_.CommandLine -like '*win_rec.ps1*' }
@@ -33,6 +33,8 @@ switch ($Action) {
         Start-Sleep -Milliseconds 600
         if (-not $Dir) { $Dir = Join-Path $base ('ms-' + (Get-Date -Format 'yyyy-MM-dd-HHmm')) }
         New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+        $stopFlag = Join-Path $Dir 'stop.flag'
+        if (Test-Path $stopFlag) { Remove-Item $stopFlag -Force }
         Set-Content -Path $dirFile -Value $Dir -Encoding ascii
         $p = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList @(
             '-NoProfile','-ExecutionPolicy','Bypass','-File',$rec,'-Dir',$Dir,
@@ -44,6 +46,13 @@ switch ($Action) {
     'status' { Status $Dir }
     'stop' {
         Get-RecProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+        Start-Sleep -Milliseconds 300
+        # 写入显式停止标记，避免看门狗/manual stop 后又被自动拉起。
+        $d = (Get-Content $dirFile -ErrorAction SilentlyContinue)
+        if ($d -and (Test-Path $d)) {
+            Set-Content -Path (Join-Path $d 'stop.flag') -Value 'manual stop' -Encoding ascii
+            Add-Content -Path (Join-Path $d 'index.txt') -Value ('stop ' + (Get-Date -Format s))
+        }
         if (Test-Path $pidFile) { Remove-Item $pidFile -Force }
         Write-Output 'stopped'
     }

@@ -2,9 +2,9 @@
 import gzip, json, os, sys
 import numpy as np, torch
 
-ROOT = "/home/process/dsh_Workspace/projects/game/mortal-c"
+ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT); sys.path.insert(0, os.path.join(ROOT, "python"))
-os.environ.setdefault("MORTAL_SRC", "/home/process/repo/Mortal/Mortal")
+os.environ.setdefault("MORTAL_SRC", os.path.join(os.path.expanduser("~"), "repo/Mortal/Mortal"))
 
 from mortal_c import MortalC
 from train.rl.reward import GRPReward

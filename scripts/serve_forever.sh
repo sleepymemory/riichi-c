@@ -10,7 +10,9 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 ROOT=$(pwd)
-KEY=/home/process/dsh_Workspace/.ssh/nuc_ed25519
+KEY="${NUC_SSH_KEY:-$HOME/dsh_Workspace/.ssh/nuc_ed25519}"
+KNOWN_HOSTS="${NUC_KNOWN_HOSTS:-$HOME/.ssh/known_hosts}"
+NUC_TARGET="${NUC_TARGET:-deploy@192.168.50.108}"
 LOG=$ROOT/build/tunnel_3081.log
 mkdir -p "$ROOT/build"
 
@@ -29,15 +31,15 @@ while true; do
   # 2) 隧道自愈（-R 绑定失败会立即退出，由循环重试）
   if ! pgrep -f '[s]sh -N .*-R 0\.0\.0\.0:3081:127\.0\.0\.1:3081' >/dev/null 2>&1; then
     echo "[$(ts)] 隧道断开，重连" >>"$LOG"
-    KEY="$KEY" setsid nohup bash -c 'ssh -N -i "$KEY" \
+    KEY="$KEY" KNOWN_HOSTS="$KNOWN_HOSTS" NUC_TARGET="$NUC_TARGET" setsid nohup bash -c 'ssh -N -i "$KEY" \
       -o IdentitiesOnly=yes \
       -o StrictHostKeyChecking=accept-new \
-      -o UserKnownHostsFile=/home/process/.ssh/known_hosts \
+      -o UserKnownHostsFile="$KNOWN_HOSTS" \
       -o ServerAliveInterval=30 \
       -o ServerAliveCountMax=3 \
       -o ExitOnForwardFailure=yes \
       -R 0.0.0.0:3081:127.0.0.1:3081 \
-      deploy@192.168.50.108' >>"$LOG" 2>&1 &
+      "$NUC_TARGET"' >>"$LOG" 2>&1 &
     sleep 3
   fi
 

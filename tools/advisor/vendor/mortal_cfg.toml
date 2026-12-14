@@ -1,13 +1,14 @@
 [control]
 version = 4
 online = false
-state_file = '/home/process/dsh_Workspace/projects/game/mortal-c/build/models/model_v4_20240308_best_min.pth'
+# 以下模型路径相对仓库根；mortal_review.sh 会先 cd 到仓库根再启动。
+state_file = 'build/models/model_v4_20240308_best_min.pth'
 device = 'cpu'
 enable_amp = false
 enable_compile = false
 
 [grp]
-state_file = '/home/process/dsh_Workspace/projects/game/mortal-c/build/models/grp.pth'
+state_file = 'build/models/grp8a.pth'
 
 [resnet]
 conv_channels = 192

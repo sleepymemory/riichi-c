@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 训练 v5：主模型（held-out f5f57da3）+ 其余 4 局 leave-one-game-out，用于报每局 held-out。
 set -u
-cd /home/process/dsh_Workspace/projects/game/mortal-c
+cd "$(dirname "$0")/../../.."
 export PYTHONPATH=.
 D=tools/advisor/data/ocr/hand_v5.npz
 for g in f5f57da3 719a4307 045fe5c9 d0810840 ae5779f9; do

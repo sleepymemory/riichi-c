@@ -81,7 +81,10 @@ def main():
     torch.set_num_threads(1)
 
     specs = [parse_spec(s) for s in args.agents.split(",") if s]
-    sys.path.insert(0, "/home/process/repo/RiichiEnv-PPO/riichienv-ml/src")
+    riichienv_src = os.environ.get(
+        "RIICHIENV_SRC", os.path.join(os.path.expanduser("~"), "repo/RiichiEnv-PPO")
+    )
+    sys.path.insert(0, os.path.join(riichienv_src, "riichienv-ml/src"))
     nets = {}
     for sp in specs:
         if sp["kind"] == "r":

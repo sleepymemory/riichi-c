@@ -348,7 +348,10 @@ def main():
         paths = [p for p in (args.opp_models or args.opp_model or "").split(",") if p]
         if not paths:
             raise SystemExit("--opp riichippo 需要 --opp-model 或 --opp-models")
-        sys.path.insert(0, "/home/process/repo/RiichiEnv-PPO/riichienv-ml/src")
+        riichienv_src = os.environ.get(
+            "RIICHIENV_SRC", os.path.join(os.path.expanduser("~"), "repo/RiichiEnv-PPO")
+        )
+        sys.path.insert(0, os.path.join(riichienv_src, "riichienv-ml/src"))
         import torch
         torch.set_num_threads(1)
         opp_models = [load_opponent(p) for p in paths]

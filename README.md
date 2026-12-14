@@ -78,7 +78,7 @@ python3 release/example_onnx.py release/riichi_bc_weighted_v3.onnx
   --nonce 0 --key 0 --out /tmp/game.json.gz
 ```
 
-Integrating with Tenhou / Mahjong Soul (and the real ban/ToS risk): [docs/INTEGRATION.md](docs/INTEGRATION.md).
+Capture / replay viewer / live OCR / Mortal review tooling (read-only tools; use at your own risk): [tools/advisor/README.md](tools/advisor/README.md).
 
 ## Layout
 
@@ -104,7 +104,7 @@ third_party/      ONNX Runtime headers
 | [docs/MODEL-ANALYSIS.md](docs/MODEL-ANALYSIS.md) | Mortal's model, small-transformer sizing |
 | [docs/RL-IMPLEMENTATION.md](docs/RL-IMPLEMENTATION.md) | CQL / self-play training design |
 | [docs/TRAINING-PLAN.md](docs/TRAINING-PLAN.md) | save interval, batch, monitoring, tuning ladder |
-| [docs/INTEGRATION.md](docs/INTEGRATION.md) | Tenhou / Mahjong Soul integration paths and risks |
+| [tools/advisor/README.md](tools/advisor/README.md) | capture, replay viewer, OCR, advisor / review setup |
 | [train/README.md](train/README.md) | distillation & DAgger results, commands |
 
 ## Training (experimental)

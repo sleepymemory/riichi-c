@@ -21,7 +21,10 @@ import time
 import numpy as np
 import torch
 
-sys.path.insert(0, '/home/process/repo/RiichiEnv-PPO/riichienv-ml/src')
+RIICHIENV_SRC = os.environ.get(
+    "RIICHIENV_SRC", os.path.join(os.path.expanduser("~"), "repo/RiichiEnv-PPO")
+)
+sys.path.insert(0, os.path.join(RIICHIENV_SRC, "riichienv-ml/src"))
 
 from riichienv_ml.models.actor_critic import ActorCriticNetwork  # noqa: E402
 from riichienv import RiichiEnv  # noqa: E402

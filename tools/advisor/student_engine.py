@@ -16,8 +16,10 @@ import sys
 import faulthandler
 faulthandler.enable()
 from collections import Counter
+from pathlib import Path
 
-sys.path.insert(0, "/home/process/dsh_Workspace/projects/game/mortal-c")
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 
 from tools.advisor import bridge, suggest  # noqa: E402
 
@@ -361,7 +363,7 @@ def main() -> int:
                 f.write(json.dumps(ev_out, ensure_ascii=False) + "\n")
     uniform = [[0.25, 0.25, 0.25, 0.25] for _ in range(4)]
     phis = None
-    grp_path = os.environ.get("SE_GRP", "build/models/grp8a.pth")
+    grp_path = os.environ.get("SE_GRP") or str(ROOT / "build" / "models" / "grp8a.pth")
     if kyoku_rows and os.path.exists(grp_path):
         try:
             import torch

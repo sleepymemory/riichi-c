@@ -80,6 +80,26 @@ tools/advisor/data/<会话名>/
 3. 识别器接入 `infer.py`：`recognize(png) -> dict`，review 只改错的部分，准确率自动统计。
 4. 准确率稳定（≥95% 整帧）后，再做实时悬浮建议与「模型 vs 人类」分歧分析。
 
+## 复盘 / 实时建议
+
+- 网页复盘：`python3 tools/advisor/replay_web/app.py --port 8765`，打开 `http://localhost:8765`。
+  报告由 mjai-reviewer（v1.5.10）生成，学生引擎为 `vendor/student_engine.sh`；失败时回退到
+  `vendor/mortal_review.sh`（Mortal 引擎）。
+- 安装 mjai-reviewer 二进制（仓库不提交，需要 Rust/cargo）：
+
+  ```bash
+  bash tools/advisor/mr_setup.sh           # 已有二进制时只打印版本
+  bash tools/advisor/mr_setup.sh --force   # 重新构建
+  ```
+
+  需要本地上游模型：`build/models/model_v4_20240308_best_min.pth`（Mortal 回退）与
+  `build/models/grp8a.pth`（顺位概率），以及 `release/riichi_dagger_v4.onnx`（学生引擎）。
+- Mortal 回退使用的 `MORTAL_SRC` 默认是 `$HOME/repo/Mortal/Mortal`，可用环境变量覆盖。
+- Windows/WSL 路径可用 `WIN_USER` / `WIN_TEMP` / `WIN_TEMP_WSL` / `PS_EXE` / `WIN_REC_BASE` /
+  `WIN_REC_CTL` 覆盖；`live.py` 目前是 CLI，实时状态与建议见 `--help`。
+- 牌谱导入用的抓包脚本在 `tools/advisor/win_ws3.ps1`；app 默认从 Windows
+  `%TEMP%\win_ws3.ps1` 读取，新机器请先复制过去，或设置 `WS_PS1`。
+
 ## 自检
 
 ```bash
