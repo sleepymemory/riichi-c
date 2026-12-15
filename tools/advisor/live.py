@@ -42,6 +42,7 @@ class Tracker:
     def __init__(self, hand_model=None, tile_model=None):
         self.rec = Recognizer(hand_model, tile_model=tile_model)
         self.state = None
+        self.last_result = None
 
     def _blank(self):
         return dict(me=0, bakaze="E", jikaze="E", kyoku=1, honba=0, kyotaku=0,
@@ -55,20 +56,23 @@ class Tracker:
     # ---------------------------------------------------------------- update
     def update(self, img: np.ndarray) -> dict:
         r = self.rec.recognize(img)
+        self.last_result = r
         if not r.get("table"):
             return self.state or self._blank()
         if self.state is None:
             self.state = self._blank()
         st = self.state
 
-        # 手牌：13/14 且连续两帧一致才采用
+        # 手牌：连同副露合计 13/14 张，且连续一致或高置信才采用。
+        # 有副露时纯手牌是 10/11、7/8、4/5 张；bridge 按 3 张/副露 计总数。
         hand = sorted(base(t) for t in r["hand"])
         prev = getattr(self, "_hand", None)
         conf = float(r.get("hand_confidence") or 0.0)
-        if len(hand) in (13, 14) and (prev is None or hand == prev or conf >= 0.85):
+        self_melds = r["melds"].get("self") or []
+        hand_total = len(hand) + 3 * len(self_melds)
+        if hand_total in (13, 14) and (prev is None or hand == prev or conf >= 0.85):
             st["hand"] = hand
         self._hand = hand
-        st["phase"] = 1 if len(st["hand"]) == 14 else 0
 
         # 新一局：四家牌河同时清空而手牌在，重置
         new_total = sum(len(r["rivers"].get(s) or []) for s in SIDES)
@@ -84,6 +88,10 @@ class Tracker:
             melds = r["melds"].get(side) or []
             if len(melds) > len(st["melds"][k]):
                 st["melds"][k] = melds
+
+        # phase=1 只在合计 14 张时置位；有副露后纯手牌可能只有 11/8/5 张。
+        total_hand = len(st["hand"]) + 3 * len(st["melds"][0])
+        st["phase"] = 1 if total_hand == 14 else 0
 
         if r.get("dora_indicators"):
             st["dora"] = [base(t) for t in r["dora_indicators"]]

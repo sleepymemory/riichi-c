@@ -100,6 +100,25 @@ tools/advisor/data/<会话名>/
 - 牌谱导入用的抓包脚本在 `tools/advisor/win_ws3.ps1`；app 默认从 Windows
   `%TEMP%\win_ws3.ps1` 读取，新机器请先复制过去，或设置 `WS_PS1`。
 
+### 外部监视 / 实时建议
+
+只读录制帧，不注入客户端、不点击、不联网；建议由我们的 `riichi_dagger_v4` 给出。
+
+```bash
+# 后台：读最新录制帧，识别状态，写 live_advice.json
+python3 -m tools.advisor.live_watch \
+  --win-dir /mnt/c/Users/Guoch/dsh_sessions/ms-YYYY-MM-DD-HHMM \
+  --out /mnt/c/Users/Guoch/dsh_sessions/live_advice.json
+
+# Windows 端置顶小窗（默认在屏幕右上角，双击关闭）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/advisor/live_overlay.ps1 \
+  -Path 'C:\Users\Guoch\dsh_sessions\live_advice.json'
+```
+
+- 只在「自己合计 14 张牌（含副露）」时显示打牌建议；其余时刻显示 waiting / waiting_turn。
+- 副露识别尚不完整，有副露时会带 `WARN`；目前不提供鸣牌（吃/碰/杠）建议。
+- `live_watch` 的日志在 `tools/advisor/data/live/live_watch.log`，建议历史可选写 `--jsonl`。
+
 ## 自检
 
 ```bash

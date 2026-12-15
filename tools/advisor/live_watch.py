@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""外部监视牌桌：读录制帧 → OCR/Tracker → 模型建议 → JSON（供悬浮窗读取）。
+
+只读 win_rec 目录里的 index.txt / jpg，不接触游戏进程、不注入、不点击、不联网。
+
+用法：
+  python3 -m tools.advisor.live_watch --win-dir /mnt/c/Users/Guoch/dsh_sessions/ms-2026-12-15-1950 \
+      --out /mnt/c/Users/Guoch/dsh_sessions/live_advice.json
+  python3 -m tools.advisor.live_watch --image path/to/frame.jpg --once --out /tmp/live.json
+
+说明：
+- 只在「自己合计 14 张牌」时给打牌建议；其余时刻输出 waiting（不显示旧建议）。
+- 副露识别目前不完整，有副露时仍会按已识别的副露尝试，并在 warnings 里提示。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.advisor import suggest
+from tools.advisor.live import Tracker, base
+from tools.advisor.ocr import layout as L
+
+
+def latest_frame(win_dir: Path):
+    """返回 (jpg路径, index行字段, 状态)。状态: frame / stopped / none。"""
+    idx = win_dir / "index.txt"
+    try:
+        lines = idx.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None, None, "none"
+    if lines and lines[-1].split()[0] == "stop":
+        return None, lines[-1].split(), "stopped"
+    for line in reversed(lines):
+        parts = line.split()
+        if len(parts) >= 5 and parts[0] != "stop":
+            p = win_dir / parts[4]
+            if p.exists():
+                return p, parts, "frame"
+    return None, None, "none"
+
+
+def atomic_write(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def summarize(st: dict, res: dict) -> dict:
+    return {
+        "bakaze": st.get("bakaze"),
+        "kyoku": st.get("kyoku"),
+        "honba": st.get("honba"),
+        "kyotaku": st.get("kyotaku"),
+        "scores": st.get("scores"),
+        "dora": st.get("dora"),
+        "hand": st.get("hand"),
+        "hand_len": len(st.get("hand") or []),
+        "melds": [[len(x) for x in m] for m in (st.get("melds") or [])],
+        "rivers": [len(x) for x in (st.get("rivers") or [])],
+        "wall_left": st.get("wall_left"),
+        "phase": st.get("phase"),
+        "hand_confidence": res.get("hand_confidence"),
+    }
+
+
+def make_payload(status: str, tr: Tracker | None, frame: Path | None, parts, session: str,
+                 top=None, special=None, warnings=None, extra: str = "") -> dict:
+    res = (tr.last_result if tr is not None else None) or {}
+    st = (tr.state if tr is not None and tr.state is not None else {}) or {}
+    return {
+        "ts": time.time(),
+        "status": status,
+        "session": session,
+        "frame": frame.name if frame else None,
+        "frame_ms": int(parts[1]) if parts and len(parts) > 1 and parts[1].isdigit() else None,
+        "table": bool(res.get("table")),
+        "top": top or [],
+        "special": special or [],
+        "warnings": warnings or [],
+        "extra": extra,
+        "state": summarize(st, res) if st else {},
+    }
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--win-dir", default="", help="win_rec 会话目录（含 index.txt）")
+    ap.add_argument("--image", default="", help="单张图片（调试/评测）")
+    ap.add_argument("--out", default="", help="建议 JSON 输出路径")
+    ap.add_argument("--jsonl", default="", help="额外记录 advice 的 JSONL")
+    ap.add_argument("--interval", type=float, default=0.5)
+    ap.add_argument("--hand-model", default=None)
+    ap.add_argument("--tile-model", default=None)
+    ap.add_argument("--once", action="store_true")
+    a = ap.parse_args(argv)
+
+    if a.image:
+        win_dir = None
+        out = Path(a.out) if a.out else Path(__file__).resolve().parent / "data" / "live" / "live_advice.json"
+    else:
+        if not a.win_dir:
+            ap.error("需要 --win-dir 或 --image")
+        win_dir = Path(a.win_dir)
+        out = Path(a.out) if a.out else win_dir.parent / "live_advice.json"
+
+    tr = Tracker(a.hand_model, a.tile_model)
+    eng, sess = suggest.load()
+    session = win_dir.name if win_dir else "image"
+    last_name = None
+    last_new = time.time()
+    last_status = None
+    last_write = 0.0
+    log_path = Path(a.jsonl) if a.jsonl else None
+
+    def process(frame: Path, parts, info: str = "") -> dict:
+        nonlocal last_status, last_write
+        arr = np.asarray(L.norm_image(Image.open(frame).convert("RGB")))
+        st = tr.update(arr)
+        res = tr.last_result or {}
+        raw_hand = sorted(base(t) for t in (res.get("hand") or []))
+        self_melds = (res.get("melds") or {}).get("self") or []
+        total = len(raw_hand) + 3 * len(self_melds)
+        state = tr.state or {}
+        warnings = []
+        if self_melds:
+            warnings.append("melds detected; toggle/kan handling is approximate")
+
+        if not res.get("table"):
+            payload = make_payload("waiting", tr, frame, parts, session, warnings=warnings,
+                                   extra="not a table frame")
+        elif total not in (13, 14):
+            payload = make_payload("waiting", tr, frame, parts, session, warnings=warnings,
+                                   extra=f"hand+meld={total}, not 13/14")
+        elif total == 13:
+            payload = make_payload("waiting_turn", tr, frame, parts, session, warnings=warnings,
+                                   extra="waiting for your draw (13 tiles)")
+        else:
+            state_hand = state.get("hand") or []
+            state_melds = (state.get("melds") or [[]])[0]
+            state_total = len(state_hand) + 3 * len(state_melds)
+            if (raw_hand != state_hand or len(self_melds) != len(state_melds)
+                    or state_total != 14):
+                payload = make_payload("stabilizing", tr, frame, parts, session, warnings=warnings,
+                                       extra="hand/meld not stable yet")
+            else:
+                try:
+                    adv = suggest.suggest_state(eng, sess, st, top=3)
+                    top = [[t, round(float(q), 3)] for t, q in (adv.get("top") or [])]
+                    special = [[n, round(float(q), 3)] for n, q in (adv.get("special") or [])]
+                    payload = make_payload("advice", tr, frame, parts, session, top=top,
+                                           special=special, warnings=warnings)
+                except Exception as exc:  # noqa: BLE001
+                    payload = make_payload("error", tr, frame, parts, session, warnings=warnings,
+                                           extra=f"{type(exc).__name__}: {exc}")
+
+        atomic_write(out, payload)
+        last_write = time.time()
+        if payload["status"] != last_status:
+            print(f"[live_watch] {time.strftime('%H:%M:%S')} {payload['status']} "
+                  f"{payload.get('extra', '')} top={payload.get('top')}", flush=True)
+            last_status = payload["status"]
+        if log_path and payload["status"] == "advice":
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        return payload
+
+    if a.image:
+        frame = Path(a.image)
+        payload = process(frame, None)
+        print(json.dumps(payload, ensure_ascii=False, indent=1))
+        return 0
+
+    print(f"[live_watch] watching {win_dir} -> {out}", flush=True)
+    while True:
+        frame, parts, state = latest_frame(win_dir)
+        if state == "frame" and frame is not None and frame.name != last_name:
+            last_name = frame.name
+            last_new = time.time()
+            process(frame, parts)
+        elif state == "stopped":
+            if last_status != "stopped" or time.time() - last_write > 2:
+                payload = make_payload("stopped", tr, None, parts, session, extra="recorder stopped")
+                atomic_write(out, payload)
+                last_status = "stopped"
+                last_write = time.time()
+                print("[live_watch] recorder stopped", flush=True)
+        elif time.time() - last_new > 3 and last_status not in ("waiting", "stopped", "waiting_turn"):
+            # 录制卡住/窗口丢失时不要在悬浮窗里保留旧建议。
+            payload = make_payload("waiting", tr, None, None, session, extra="no new frame")
+            atomic_write(out, payload)
+            last_status = "waiting"
+            last_write = time.time()
+            print("[live_watch] no new frame; waiting", flush=True)
+
+        if a.once:
+            return 0
+        time.sleep(max(0.05, a.interval))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
