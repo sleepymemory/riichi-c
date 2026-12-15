@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """外部监视牌桌：读录制帧 → OCR/Tracker → 模型建议 → JSON（供悬浮窗读取）。
 
-只读 win_rec 目录里的 index.txt / jpg，不接触游戏进程、不注入、不点击、不联网。
+只读 win_rec 目录里的 jpg（通过目录扫描，避免与录制器争用 index.txt），
+不接触游戏进程、不注入、不点击、不联网。
 
 用法：
   python3 -m tools.advisor.live_watch --win-dir /mnt/c/Users/Guoch/dsh_sessions/ms-2026-12-15-1950 \
@@ -34,21 +35,33 @@ from tools.advisor.ocr import layout as L
 
 
 def latest_frame(win_dir: Path):
-    """返回 (jpg路径, index行字段, 状态)。状态: frame / stopped / none。"""
-    idx = win_dir / "index.txt"
+    """返回 (jpg路径, frame_ms, 状态)。状态: frame / stopped / none。
+
+    用目录扫描而不是反复读 index.txt：win_rec.ps1 正在追加 index.txt，
+    两边同时打开会有 Windows 文件共享冲突，曾导致录制器退出。
+    """
+    if (win_dir / "stop.flag").exists():
+        return None, None, "stopped"
+    best = None
     try:
-        lines = idx.read_text(encoding="utf-8", errors="replace").splitlines()
+        with os.scandir(win_dir) as it:
+            for e in it:
+                name = e.name
+                if not (name.startswith("f") and name.endswith(".jpg")):
+                    continue
+                head = name[1:].split("_", 1)[0]
+                if not head.isdigit():
+                    continue
+                seq = int(head)
+                if best is None or seq > best[0]:
+                    stem = name[:-4].split("_", 1)
+                    ms = int(stem[1]) if len(stem) > 1 and stem[1].isdigit() else None
+                    best = (seq, Path(e.path), ms)
     except OSError:
         return None, None, "none"
-    if lines and lines[-1].split()[0] == "stop":
-        return None, lines[-1].split(), "stopped"
-    for line in reversed(lines):
-        parts = line.split()
-        if len(parts) >= 5 and parts[0] != "stop":
-            p = win_dir / parts[4]
-            if p.exists():
-                return p, parts, "frame"
-    return None, None, "none"
+    if best is None:
+        return None, None, "none"
+    return best[1], best[2], "frame"
 
 
 def atomic_write(path: Path, payload: dict) -> None:
@@ -92,7 +105,7 @@ def summarize(st: dict, res: dict) -> dict:
     }
 
 
-def make_payload(status: str, tr: Tracker | None, frame: Path | None, parts, session: str,
+def make_payload(status: str, tr: Tracker | None, frame: Path | None, frame_ms, session: str,
                  top=None, special=None, warnings=None, extra: str = "") -> dict:
     res = (tr.last_result if tr is not None else None) or {}
     st = (tr.state if tr is not None and tr.state is not None else {}) or {}
@@ -101,7 +114,7 @@ def make_payload(status: str, tr: Tracker | None, frame: Path | None, parts, ses
         "status": status,
         "session": session,
         "frame": frame.name if frame else None,
-        "frame_ms": int(parts[1]) if parts and len(parts) > 1 and parts[1].isdigit() else None,
+        "frame_ms": frame_ms,
         "table": bool(res.get("table")),
         "top": top or [],
         "special": special or [],
@@ -113,7 +126,7 @@ def make_payload(status: str, tr: Tracker | None, frame: Path | None, parts, ses
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--win-dir", default="", help="win_rec 会话目录（含 index.txt）")
+    ap.add_argument("--win-dir", default="", help="win_rec 会话目录（含 f*.jpg）")
     ap.add_argument("--image", default="", help="单张图片（调试/评测）")
     ap.add_argument("--out", default="", help="建议 JSON 输出路径")
     ap.add_argument("--jsonl", default="", help="额外记录 advice 的 JSONL")
@@ -141,7 +154,7 @@ def main(argv=None) -> int:
     last_write = 0.0
     log_path = Path(a.jsonl) if a.jsonl else None
 
-    def process(frame: Path, parts, info: str = "") -> dict:
+    def process(frame: Path, frame_ms, info: str = "") -> dict:
         nonlocal last_status, last_write
         arr = np.asarray(L.norm_image(Image.open(frame).convert("RGB")))
         st = tr.update(arr)
@@ -155,13 +168,13 @@ def main(argv=None) -> int:
             warnings.append("melds detected; toggle/kan handling is approximate")
 
         if not res.get("table"):
-            payload = make_payload("waiting", tr, frame, parts, session, warnings=warnings,
+            payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra="not a table frame")
         elif total not in (13, 14):
-            payload = make_payload("waiting", tr, frame, parts, session, warnings=warnings,
+            payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra=f"hand+meld={total}, not 13/14")
         elif total == 13:
-            payload = make_payload("waiting_turn", tr, frame, parts, session, warnings=warnings,
+            payload = make_payload("waiting_turn", tr, frame, frame_ms, session, warnings=warnings,
                                    extra="waiting for your draw (13 tiles)")
         else:
             state_hand = state.get("hand") or []
@@ -169,17 +182,17 @@ def main(argv=None) -> int:
             state_total = len(state_hand) + 3 * len(state_melds)
             if (raw_hand != state_hand or len(self_melds) != len(state_melds)
                     or state_total != 14):
-                payload = make_payload("stabilizing", tr, frame, parts, session, warnings=warnings,
+                payload = make_payload("stabilizing", tr, frame, frame_ms, session, warnings=warnings,
                                        extra="hand/meld not stable yet")
             else:
                 try:
                     adv = suggest.suggest_state(eng, sess, st, top=3)
                     top = [[t, round(float(q), 3)] for t, q in (adv.get("top") or [])]
                     special = [[n, round(float(q), 3)] for n, q in (adv.get("special") or [])]
-                    payload = make_payload("advice", tr, frame, parts, session, top=top,
+                    payload = make_payload("advice", tr, frame, frame_ms, session, top=top,
                                            special=special, warnings=warnings)
                 except Exception as exc:  # noqa: BLE001
-                    payload = make_payload("error", tr, frame, parts, session, warnings=warnings,
+                    payload = make_payload("error", tr, frame, frame_ms, session, warnings=warnings,
                                            extra=f"{type(exc).__name__}: {exc}")
 
         atomic_write(out, payload)
@@ -202,14 +215,14 @@ def main(argv=None) -> int:
 
     print(f"[live_watch] watching {win_dir} -> {out}", flush=True)
     while True:
-        frame, parts, state = latest_frame(win_dir)
+        frame, frame_ms, state = latest_frame(win_dir)
         if state == "frame" and frame is not None and frame.name != last_name:
             last_name = frame.name
             last_new = time.time()
-            process(frame, parts)
+            process(frame, frame_ms)
         elif state == "stopped":
             if last_status != "stopped" or time.time() - last_write > 2:
-                payload = make_payload("stopped", tr, None, parts, session, extra="recorder stopped")
+                payload = make_payload("stopped", tr, None, None, session, extra="recorder stopped")
                 atomic_write(out, payload)
                 last_status = "stopped"
                 last_write = time.time()
