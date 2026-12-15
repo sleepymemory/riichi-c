@@ -30,7 +30,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.advisor import suggest
-from tools.advisor.live import Tracker, base
+from tools.advisor.live import Tracker
 from tools.advisor.ocr import layout as L
 
 
@@ -90,6 +90,8 @@ def atomic_write(path: Path, payload: dict) -> None:
 def summarize(st: dict, res: dict) -> dict:
     return {
         "bakaze": st.get("bakaze"),
+        "jikaze": st.get("jikaze"),
+        "riichi": st.get("riichi"),
         "kyoku": st.get("kyoku"),
         "honba": st.get("honba"),
         "kyotaku": st.get("kyotaku"),
@@ -159,7 +161,7 @@ def main(argv=None) -> int:
         arr = np.asarray(L.norm_image(Image.open(frame).convert("RGB")))
         st = tr.update(arr)
         res = tr.last_result or {}
-        raw_hand = sorted(base(t) for t in (res.get("hand") or []))
+        raw_hand = sorted(res.get("hand") or [])
         self_melds = (res.get("melds") or {}).get("self") or []
         total = len(raw_hand) + 3 * len(self_melds)
         state = tr.state or {}

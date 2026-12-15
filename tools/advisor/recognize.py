@@ -10,7 +10,7 @@
     melds           {"self": [{"type":"chi|pon|kan","tiles":[...]}], ...}
     dora_indicators 宝牌指示牌
     scores          {"self":24600,"right":19000,"top":22000,"left":33400}
-    round           {"bakaze":"東","kyoku":3,"honba":null,"wall_left":25}
+    round           {"bakaze":"東","kyoku":3,"jikaze":"S","honba":null,"wall_left":25}
     turn            当前行动者（TODO：高亮/计时条）
     elapsed_ms      CPU 上单帧耗时
 
@@ -36,6 +36,16 @@ ROT = {"self": 0, "right": 270, "top": 180, "left": 90}
 SIDE_ORDER = ("self", "right", "top", "left")
 SEAT_KEYS = ("self", "right", "top", "left")
 RED_NAMES = {"5m": "5mr", "5p": "5pr", "5s": "5sr"}
+
+# 中央桌框四角的自风标记。红色那枚是东家；红标位置 → 自家自风。
+# 位置是 2586x1511 归一化坐标；已用 100 个有牌谱真值的帧校准（100/100 一致）。
+SELF_WIND_BOXES = {
+    "tl": (1050, 480, 1150, 535),
+    "tr": (1410, 480, 1520, 535),
+    "bl": (1050, 700, 1150, 785),
+    "br": (1410, 700, 1520, 785),
+}
+SELF_WIND_BY_RED = {"tl": "N", "bl": "E", "br": "S", "tr": "W"}
 
 
 def _boxes(slots):
@@ -176,8 +186,22 @@ class Recognizer:
         return names
 
     # ---------- 点数 / 场况 ----------
+    def _read_self_wind(self, img):
+        """中央四角的风标：红色那枚是东家，按红标位置推回自家自风。"""
+        best, best_n = None, 0
+        for key, (x0, y0, x1, y1) in SELF_WIND_BOXES.items():
+            reg = img[y0:y1, x0:x1]
+            r = reg[..., 0].astype(np.int16)
+            g = reg[..., 1].astype(np.int16)
+            b = reg[..., 2].astype(np.int16)
+            n = int(((r > 120) & (g < 100) & (b < 100)).sum())
+            if n > best_n:
+                best, best_n = key, n
+        return SELF_WIND_BY_RED.get(best) if best_n >= 100 else None
+
     def _read_round(self, img):
-        round_info = {"bakaze": None, "kyoku": None, "honba": None, "wall_left": None}
+        round_info = {"bakaze": None, "kyoku": None, "jikaze": None,
+                      "honba": None, "wall_left": None}
         scores = [None, None, None, None]
         if self.ocr is None:
             return scores, round_info
@@ -187,6 +211,7 @@ class Recognizer:
                 round_info[k] = ri.get(k)
         except Exception:
             pass
+        round_info["jikaze"] = self._read_self_wind(img)
         try:
             scs, _ = self.ocr.read_scores(img)
             if isinstance(scs, tuple):

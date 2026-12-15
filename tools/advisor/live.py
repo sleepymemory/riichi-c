@@ -44,6 +44,7 @@ class Tracker:
         self.state = None
         self.last_result = None
         self.last_discard_ts = None
+        self._river_candidate = {}
 
     def _blank(self):
         return dict(me=0, bakaze="E", jikaze="E", kyoku=1, honba=0, kyotaku=0,
@@ -66,8 +67,8 @@ class Tracker:
 
         # 手牌：连同副露合计 13/14 张，且连续一致或高置信才采用。
         # 有副露时纯手牌是 10/11、7/8、4/5 张；bridge 按 3 张/副露 计总数。
-        hand = sorted(base(t) for t in r["hand"])
-        conf = float(r.get("hand_confidence") or 0.0)
+        # 保留赤五信息（5mr/5pr/5sr）；模型与 JSON 复盘使用同一套牌面。
+        hand = sorted(t for t in r["hand"])
         self_melds = r["melds"].get("self") or []
         hand_total = len(hand) + 3 * len(self_melds)
         prev_total = len(st["hand"]) + 3 * len(st["melds"][0])
@@ -82,9 +83,16 @@ class Tracker:
         # 动画中「弃牌先离手、牌河后出现」的过渡帧会少一张；等牌河/副露事件出现再接受减牌。
         if accept and hand_total < prev_total and not (self_river_grew or self_meld_grew):
             accept = False
+        prev_hand = list(st["hand"])
         if accept:
             st["hand"] = hand
             self._hand_candidate = None
+            if hand_total == 14 and prev_total == 13:
+                added = Counter(hand) - Counter(prev_hand)
+                vals = [t for t, n in added.items() for _ in range(n)]
+                st["last_tsumo"] = vals[0] if len(vals) == 1 else None
+            elif hand_total <= 13:
+                st["last_tsumo"] = None
         else:
             self._hand_candidate = hand if hand_total in (13, 14) else None
         self._hand = hand
@@ -97,19 +105,37 @@ class Tracker:
             st["hand"] = []
             self._hand = None
             self._hand_candidate = None
+            self._river_candidate = {}
+            st["riichi"] = [False] * 4
+            st["riichi_accepted"] = [False] * 4
+            st["last_tsumo"] = None
             st["last_discard"] = None
             st["last_discard_seat"] = None
             self.last_discard_ts = None
 
-        # 牌河/副露：只增不减；记录最近一张弃牌与座位（0=自己，1=右家…）
+        # 牌河/副露：牌河只增不减，且新增必须连续两帧一致才采纳。
+        # 发牌/摸牌动画里 OCR 偶尔会把同一张牌读成 4 张（例如 8s×4、F×4）；
+        # 这类假牌河如果直接写入，旧逻辑再也不会把它缩回去。
         for k, side in enumerate(SIDES):
-            new = [base(t) for t in r["rivers"].get(side) or []]
-            if len(new) > len(st["rivers"][k]):
-                st["rivers"][k] = new
-                if new:
-                    st["last_discard"] = new[-1]
-                    st["last_discard_seat"] = k
-                    self.last_discard_ts = time.time()
+            new = list(r["rivers"].get(side) or [])
+            cur = st["rivers"][k]
+            grew = False
+            if len(new) > len(cur):
+                if hand_total in (13, 14):
+                    if self._river_candidate.get(side) == new:
+                        st["rivers"][k] = new
+                        self._river_candidate.pop(side, None)
+                        grew = True
+                    else:
+                        self._river_candidate[side] = new
+            elif len(new) == len(cur):
+                self._river_candidate.pop(side, None)
+            else:
+                self._river_candidate.pop(side, None)
+            if grew and new:
+                st["last_discard"] = new[-1]
+                st["last_discard_seat"] = k
+                self.last_discard_ts = time.time()
             melds = r["melds"].get(side) or []
             if len(melds) > len(st["melds"][k]):
                 st["melds"][k] = melds
@@ -119,8 +145,10 @@ class Tracker:
         st["phase"] = 1 if total_hand == 14 else 0
 
         if r.get("dora_indicators"):
-            st["dora"] = [base(t) for t in r["dora_indicators"]]
+            st["dora"] = list(r["dora_indicators"])
         rnd = r.get("round") or {}
+        old_kyoku = st.get("kyoku")
+        old_honba = st.get("honba")
         bk = {"東": "E", "南": "S", "西": "W", "北": "N",
               "E": "E", "S": "S", "W": "W", "N": "N"}.get(str(rnd.get("bakaze") or ""), None)
         if bk:
@@ -128,8 +156,42 @@ class Tracker:
         for key in ("kyoku", "honba", "kyotaku", "wall_left"):
             if rnd.get(key) is not None:
                 st[key] = rnd[key]
+        jk = rnd.get("jikaze")
+        if jk in ("E", "S", "W", "N"):
+            st["jikaze"] = jk
+        round_changed = (rnd.get("kyoku") is not None and old_kyoku is not None
+                         and (int(rnd["kyoku"]) != int(old_kyoku)
+                              or (rnd.get("honba") is not None and old_honba is not None
+                                  and int(rnd["honba"]) != int(old_honba))))
+        if round_changed:
+            # 新一局：清牌河/副露/立直；手牌下一帧重新读，避免沿用上一局状态。
+            st["rivers"] = [[], [], [], []]
+            st["melds"] = [[], [], [], []]
+            st["hand"] = []
+            st["last_tsumo"] = None
+            st["last_discard"] = None
+            st["last_discard_seat"] = None
+            st["riichi"] = [False] * 4
+            st["riichi_accepted"] = [False] * 4
+            st["phase"] = 0
+            self._hand = None
+            self._hand_candidate = None
+            self._river_candidate = {}
+            self.last_discard_ts = None
+        old_scores = list(st.get("scores") or [])
         if r.get("scores") and all(s is not None for s in r["scores"]):
-            st["scores"] = [int(x) for x in r["scores"]]
+            new_scores = [int(x) for x in r["scores"]]
+            if len(old_scores) == 4 and all(isinstance(x, (int, float)) for x in old_scores):
+                diffs = [old_scores[i] - new_scores[i] for i in range(4)]
+                drops = [i for i, d in enumerate(diffs) if 900 <= d <= 1100]
+                # 第一次立直会单独扣 1000 点；用这个变化给玩家补上 riichi 标记。
+                if (not round_changed
+                        and len(drops) == 1
+                        and all(abs(diffs[i]) < 120 for i in range(4) if i not in drops)
+                        and not st["riichi"][drops[0]]):
+                    st["riichi"][drops[0]] = True
+                    st["riichi_accepted"][drops[0]] = True
+            st["scores"] = new_scores
         return st
 
 
