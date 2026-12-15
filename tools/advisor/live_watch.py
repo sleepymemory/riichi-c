@@ -107,6 +107,31 @@ def summarize(st: dict, res: dict) -> dict:
     }
 
 
+def pick_one_action(adv: dict, include_discard: bool = True):
+    """从模型全部合法动作中取 q 最大的一个（与模型贪心决策一致）。
+
+    adv["top"] 是合法弃牌（已按 q 降序），adv["special"] 是立直/鸣牌/和了/过等。
+    悬浮窗只展示最终一个动作，不再列出 top-k。
+    """
+    best = {}
+
+    def add(name, q):
+        name = str(name)
+        q = float(q)
+        if name not in best or q > best[name]:
+            best[name] = q
+
+    if include_discard:
+        for name, q in adv.get("top") or []:
+            add(name, q)
+    for name, q in adv.get("special") or []:
+        add(name, q)
+    if not best:
+        return None
+    name, q = max(best.items(), key=lambda kv: kv[1])
+    return [name, round(q, 3)]
+
+
 def make_payload(status: str, tr: Tracker | None, frame: Path | None, frame_ms, session: str,
                  top=None, special=None, warnings=None, extra: str = "") -> dict:
     res = (tr.last_result if tr is not None else None) or {}
@@ -189,17 +214,11 @@ def main(argv=None) -> int:
                     adv = suggest.suggest_state(eng, sess, call_state, top=1)
                     mask = adv.get("mask") or []
                     call_legal = any(mask[i] for i in range(38, 45))
-                    best_by_name = {}
-                    for name, q in (adv.get("special") or []):
-                        q = float(q)
-                        if name not in best_by_name or q > best_by_name[name]:
-                            best_by_name[name] = q
-                    if call_legal and best_by_name:
-                        opts = sorted(best_by_name.items(), key=lambda kv: -kv[1])
+                    one = pick_one_action(adv, include_discard=False)
+                    if call_legal and one:
                         payload = make_payload(
                             "call", tr, frame, frame_ms, session,
-                            special=[[n, round(q, 3)] for n, q in opts],
-                            warnings=warnings, extra="call window")
+                            special=[one], warnings=warnings, extra="call window")
                     else:
                         payload = make_payload("waiting_turn", tr, frame, frame_ms, session,
                                                warnings=warnings,
@@ -220,11 +239,11 @@ def main(argv=None) -> int:
                                        extra="hand/meld not stable yet")
             else:
                 try:
-                    adv = suggest.suggest_state(eng, sess, st, top=3)
-                    top = [[t, round(float(q), 3)] for t, q in (adv.get("top") or [])]
-                    special = [[n, round(float(q), 3)] for n, q in (adv.get("special") or [])]
-                    payload = make_payload("advice", tr, frame, frame_ms, session, top=top,
-                                           special=special, warnings=warnings)
+                    adv = suggest.suggest_state(eng, sess, st, top=1)
+                    one = pick_one_action(adv)
+                    payload = make_payload(
+                        "advice", tr, frame, frame_ms, session,
+                        top=[one] if one else [], special=[], warnings=warnings)
                 except Exception as exc:  # noqa: BLE001
                     payload = make_payload("error", tr, frame, frame_ms, session, warnings=warnings,
                                            extra=f"{type(exc).__name__}: {exc}")

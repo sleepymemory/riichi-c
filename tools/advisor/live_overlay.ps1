@@ -90,11 +90,7 @@ try {
             $sp = @($j.special)
             $lblBest.Text = [string]$sp[0][0]
             $lblBest.ForeColor = [System.Drawing.Color]::Cyan
-            $parts = New-Object System.Collections.ArrayList
-            foreach ($t in $sp) {
-                [void]$parts.Add(("{0} {1:N2}" -f [string]$t[0], [double]$t[1]))
-            }
-            $lblTop.Text = ($parts -join '  |  ')
+            $lblTop.Text = ("q {0:N2}" -f [double]$sp[0][1])
             $st = $j.state
             $dora = @($st.dora) -join ','
             $scores = @($st.scores) -join '/'
@@ -105,18 +101,7 @@ try {
             $top = @($j.top)
             $lblBest.Text = [string]$top[0][0]
             $lblBest.ForeColor = [System.Drawing.Color]::White
-            $parts = New-Object System.Collections.ArrayList
-            foreach ($t in $top) {
-                [void]$parts.Add(("{0} {1:N2}" -f [string]$t[0], [double]$t[1]))
-            }
-            $line = ($parts -join '  |  ')
-            $sp = @($j.special)
-            if ($sp.Count -gt 0) {
-                $sparts = @()
-                foreach ($s in $sp) { $sparts += ("{0} {1:N2}" -f [string]$s[0], [double]$s[1]) }
-                $line += '   [special: ' + ($sparts -join ', ') + ']'
-            }
-            $lblTop.Text = $line
+            $lblTop.Text = ("q {0:N2}" -f [double]$top[0][1])
             $st = $j.state
             $dora = @($st.dora) -join ','
             $scores = @($st.scores) -join '/'
