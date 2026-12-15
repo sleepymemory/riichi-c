@@ -121,13 +121,15 @@ class Tracker:
         oya = int(ev.get("oya", 0))
         bakaze = ev.get("bakaze", "E")
         rel = (self.me - oya) % 4
+        raw_scores = [int(x) for x in ev.get("scores", [25000] * 4)]
+        scores = [raw_scores[(self.me + i) % 4] for i in range(4)]
         self.st = {
             "bakaze": bakaze,
             "jikaze": "ESWN"[rel],
             "kyoku": int(ev.get("kyoku", 1)),
             "honba": int(ev.get("honba", 0)),
             "kyotaku": int(ev.get("kyotaku", 0)),
-            "scores": [int(x) for x in ev.get("scores", [25000] * 4)],
+            "scores": scores,
             "hand": list((ev.get("tehais") or [[]] * 4)[self.me]),
             "melds": [[], [], [], []],
             "rivers": [[], [], [], []],
@@ -157,30 +159,31 @@ class Tracker:
         st = self.st
         me = self.me
         if t == "tsumo":
-            a = int(ev.get("actor", 0)); p = ev.get("pai")
+            a = int(ev.get("actor", 0)); arel = (a - me) % 4; p = ev.get("pai")
             st["wall_left"] = max(0, st["wall_left"] - 1)
-            if a == me:
+            if arel == 0:
                 st["hand"].append(p); st["last_tsumo"] = p
                 self.turn = "myturn"
             else:
                 self.turn = "idle"
             st["phase"] = 0
         elif t == "dahai":
-            a = int(ev.get("actor", 0)); p = ev.get("pai")
+            a = int(ev.get("actor", 0)); arel = (a - me) % 4; p = ev.get("pai")
             tsumo = bool(ev.get("tsumogiri"))
-            if a == me:
+            if arel == 0:
                 take_from_hand(st["hand"], p)
-            st["last_discard"] = p; st["last_discard_seat"] = a
-            st["rivers"][a].append({"tile": p, "tsumo": tsumo, "riichi": self.riichi[a]})
-            st["phase"] = 3 if a != me else 0
-            self.turn = "call" if a != me else "idle"
+            st["last_discard"] = p; st["last_discard_seat"] = arel
+            st["rivers"][arel].append({"tile": p, "tsumo": tsumo, "riichi": self.riichi[arel]})
+            st["phase"] = 3 if arel != 0 else 0
+            self.turn = "call" if arel != 0 else "idle"
         elif t in ("chi", "pon", "daiminkan"):
-            a = int(ev.get("actor", 0)); pai = ev.get("pai")
+            a = int(ev.get("actor", 0)); arel = (a - me) % 4; pai = ev.get("pai")
             consumed = list(ev.get("consumed") or [])
             typ = {"chi": "chi", "pon": "pon", "daiminkan": "daiminkan"}[t]
-            st["melds"][a].append({"type": typ, "tiles": [pai] + consumed,
-                                   "from": int(ev.get("target", -1))})
-            if a == me:
+            target = int(ev.get("target", -1))
+            st["melds"][arel].append({"type": typ, "tiles": [pai] + consumed,
+                                      "from": (target - me) % 4 if target >= 0 else -1})
+            if arel == 0:
                 if t == "daiminkan":
                     for _ in range(3):
                         take_from_hand(st["hand"], pai)
@@ -195,9 +198,13 @@ class Tracker:
                 self.turn = "idle"
             st["phase"] = 0
         elif t == "ankan":
-            a = int(ev.get("actor", 0)); pai = ev.get("pai")
-            st["melds"][a].append({"type": "ankan", "tiles": [pai] * 4, "from": -1})
-            if a == me:
+            a = int(ev.get("actor", 0)); arel = (a - me) % 4
+            # mjai 的 ankan 事件常只有 consumed，没有 pai 字段。
+            pai = ev.get("pai") or ((ev.get("consumed") or [None])[0])
+            if not pai:
+                return st
+            st["melds"][arel].append({"type": "ankan", "tiles": [pai] * 4, "from": -1})
+            if arel == 0:
                 for _ in range(4):
                     take_from_hand(st["hand"], pai)
                 st["wall_left"] = max(0, st["wall_left"] - 1)
@@ -206,23 +213,24 @@ class Tracker:
                 self.turn = "idle"
             st["phase"] = 0
         elif t == "kakan":
-            a = int(ev.get("actor", 0)); pai = ev.get("pai")
-            for m in st["melds"][a]:
+            a = int(ev.get("actor", 0)); arel = (a - me) % 4; pai = ev.get("pai")
+            for m in st["melds"][arel]:
                 if m["type"] == "pon" and m["tiles"] and m["tiles"][0] == pai:
                     m["type"] = "kakan"; m["tiles"].append(pai); break
-            if a == me:
+            if arel == 0:
                 take_from_hand(st["hand"], pai)
                 st["wall_left"] = max(0, st["wall_left"] - 1)
             self.turn = "idle"
             st["phase"] = 0
         elif t == "reach":
-            a = int(ev.get("actor", 0))
-            self.riichi[a] = True
-            self.scores[a] -= 1000
+            a = int(ev.get("actor", 0)); arel = (a - me) % 4
+            self.riichi[arel] = True
+            self.scores[arel] -= 1000
             st["riichi"] = list(self.riichi)
             st["scores"] = list(self.scores)
             st["phase"] = 0
-            self.turn = "myturn" if a == me else "idle"
+            # reach 是宣告事件；后面的 dahai 才是实际出牌，这里不能再输出一次决策。
+            self.turn = "idle"
         elif t == "reach_accepted":
             a = int(ev.get("actor", 0))
             self.kyotaku += 1000
@@ -243,7 +251,10 @@ def _tile_of(label: int) -> str:
 
 
 def label_event(label: int, me: int, st: dict) -> dict | None:
-    """把 mask label 变成 mjai 动作事件（供 mjai-reviewer 比较）。"""
+    """把 mask label 变成 mjai 动作事件（供 mjai-reviewer 比较）。
+
+    st 内部座位是相对 0=自家；mjai 动作事件需要绝对 actor/target。
+    """
     if label == 45:
         return {"type": "none"}
     if label <= 36:
@@ -254,20 +265,22 @@ def label_event(label: int, me: int, st: dict) -> dict | None:
         return {"type": "reach", "actor": me}
     if label in (38, 39, 40):
         return None  # 吃的三种形状暂不推断，退化为 none
+    rel = st.get("last_discard_seat")
+    target = None if rel is None else (me + int(rel)) % 4
     if label == 41:
         t = st.get("last_discard")
-        return {"type": "pon", "actor": me, "pai": t, "target": st.get("last_discard_seat"),
+        return {"type": "pon", "actor": me, "pai": t, "target": target,
                 "consumed": [t, t]}
     if label == 42:
         t = st.get("last_discard")
         if t and st["hand"].count(t) >= 3:
             return {"type": "daiminkan", "actor": me, "pai": t,
-                    "target": st.get("last_discard_seat"), "consumed": [t, t, t]}
+                    "target": target, "consumed": [t, t, t]}
         return None
     if label == 43:
         if st.get("last_tsumo") and len(st["hand"]) % 3 == 2:
             return {"type": "hora", "actor": me, "target": me, "pai": st["last_tsumo"]}
-        return {"type": "hora", "actor": me, "target": st.get("last_discard_seat"),
+        return {"type": "hora", "actor": me, "target": target,
                 "pai": st.get("last_discard")}
     if label == 44:
         return {"type": "ryukyoku", "actor": me}
@@ -304,9 +317,10 @@ def main() -> int:
             try:
                 if eng is None:
                     eng, sess = suggest.load()
-                st["me"] = me
+                # bridge 的 snapshot 约定：0=自家；Tracker 已把州/副露/分数都转到相对座位。
+                st["me"] = 0
                 st["phase"] = tr.phase
-                _nm = len(st.get("melds", [[]]*4)[me])
+                _nm = len(st.get("melds", [[]] * 4)[0])
                 if os.environ.get("SE_GUARD", "0") != "0" and _nm >= 3 and len(st.get("hand") or []) <= 5:
                     raise ValueError("skip risky 3-meld state (C segfault)")
                 if os.environ.get("SE_DUMP"):
@@ -324,7 +338,7 @@ def main() -> int:
                     q = sess.run(None, {sess.get_inputs()[0].name: obs[None].astype(np.float32)})[0][0]
                     if not np.isfinite(q).all():
                         print("NAN at", json.dumps(ev, ensure_ascii=False), "hand", st["hand"],
-                              "dora", st["dora"], "melds", st["melds"][me], "nanobs", int(np.isnan(obs).sum()),
+                              "dora", st["dora"], "melds", st["melds"][0], "nanobs", int(np.isnan(obs).sum()),
                               file=sys.stderr, flush=True)
                     legal = [i for i in range(46) if mask[i]]
                     qs = [float(q[i]) if np.isfinite(q[i]) else 0.0 for i in legal]
@@ -333,7 +347,7 @@ def main() -> int:
                     if best in (43, 44):
                         tr.turn = "idle"
                     cnt = hand_counts(st["hand"])
-                    sh = max(0, shanten_std(cnt, len(st["melds"][me])))  # -1(和了) 按听牌算
+                    sh = max(0, shanten_std(cnt, len(st["melds"][0])))  # -1(和了) 按听牌算
                     meta = {"mask_bits": bits, "q_values": qs, "shanten": sh,
                             "at_furiten": False}
             except Exception as e:  # noqa: BLE001

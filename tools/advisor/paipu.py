@@ -184,9 +184,11 @@ class Parser:
         st = self._frame()
         sd = st.to_dict()
         if kind in ("chi", "pon", "daiminkan"):
-            # 鸣牌窗口：obs 需要“被鸣的那张弃牌 + 打牌者”
+            # 鸣牌窗口：obs 需要“被鸣的那张弃牌 + 打牌者”（相对座位，0=自家）
+            target = (extra or {}).get("target")
             sd["last_discard"] = action
-            sd["last_discard_seat"] = (extra or {}).get("target")
+            sd["last_discard_seat"] = (
+                (int(target) - self.me) % 4 if target is not None and int(target) >= 0 else None)
         d = Decision(
             t=t, abs_t=(self.start_time + t) if self.start_time is not None else None,
             kyoku=self.kyoku, kind=kind, seat=seat, action=action,
