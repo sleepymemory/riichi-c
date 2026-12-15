@@ -57,12 +57,21 @@ foreach ($l in $labels) {
 }
 
 function Read-Advice {
+    $fs = $null
+    $sr = $null
     try {
         if (-not (Test-Path -LiteralPath $Path)) { return $null }
-        $raw = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        $fs = New-Object System.IO.FileStream(
+            $Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+        $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+        $raw = $sr.ReadToEnd()
         return ($raw | ConvertFrom-Json)
     } catch {
         return $null
+    } finally {
+        if ($sr) { $sr.Dispose() }
+        if ($fs) { $fs.Dispose() }
     }
 }
 

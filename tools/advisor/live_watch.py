@@ -52,10 +52,26 @@ def latest_frame(win_dir: Path):
 
 
 def atomic_write(path: Path, payload: dict) -> None:
+    """原子写。Windows 悬浮窗可能正打开着目标文件，重试避开读锁。"""
     path.parent.mkdir(parents=True, exist_ok=True)
+    data = json.dumps(payload, ensure_ascii=False, indent=1)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    last_exc = None
+    for _ in range(20):
+        try:
+            tmp.write_text(data, encoding="utf-8")
+            os.replace(tmp, path)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            time.sleep(0.05)
+    # 最后仍被占用：退回原地覆盖，保证建议不中断（读取方会忽略坏 JSON）。
+    try:
+        path.write_text(data, encoding="utf-8")
+    except OSError:
+        if last_exc is not None:
+            raise last_exc
+        raise
 
 
 def summarize(st: dict, res: dict) -> dict:
