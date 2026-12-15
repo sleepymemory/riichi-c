@@ -67,12 +67,26 @@ class Tracker:
         # 手牌：连同副露合计 13/14 张，且连续一致或高置信才采用。
         # 有副露时纯手牌是 10/11、7/8、4/5 张；bridge 按 3 张/副露 计总数。
         hand = sorted(base(t) for t in r["hand"])
-        prev = getattr(self, "_hand", None)
         conf = float(r.get("hand_confidence") or 0.0)
         self_melds = r["melds"].get("self") or []
         hand_total = len(hand) + 3 * len(self_melds)
-        if hand_total in (13, 14) and (prev is None or hand == prev or conf >= 0.85):
+        prev_total = len(st["hand"]) + 3 * len(st["melds"][0])
+        self_river_grew = len(r["rivers"].get("self") or []) > len(st["rivers"][0])
+        self_meld_grew = len(self_melds) > len(st["melds"][0])
+        accept = hand_total in (13, 14)
+        # 同一手牌总数下，单帧的牌面误识别先不采纳；连续两帧一致才换手牌。
+        # 摸牌/弃牌/副露会改变 hand_total，走事件路径立即确认。
+        if accept and hand != st["hand"]:
+            if hand_total == prev_total and getattr(self, "_hand_candidate", None) != hand:
+                accept = False
+        # 动画中「弃牌先离手、牌河后出现」的过渡帧会少一张；等牌河/副露事件出现再接受减牌。
+        if accept and hand_total < prev_total and not (self_river_grew or self_meld_grew):
+            accept = False
+        if accept:
             st["hand"] = hand
+            self._hand_candidate = None
+        else:
+            self._hand_candidate = hand if hand_total in (13, 14) else None
         self._hand = hand
 
         # 新一局：四家牌河同时清空而手牌在，重置
@@ -80,6 +94,9 @@ class Tracker:
         if new_total == 0 and sum(len(x) for x in st["rivers"]) > 6 and st["hand"]:
             st["rivers"] = [[], [], [], []]
             st["melds"] = [[], [], [], []]
+            st["hand"] = []
+            self._hand = None
+            self._hand_candidate = None
             st["last_discard"] = None
             st["last_discard_seat"] = None
             self.last_discard_ts = None

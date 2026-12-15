@@ -117,6 +117,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/advisor/live_overl
 
 - 只在「自己合计 14 张牌（含副露）」时显示打牌建议；其余时刻显示 waiting / waiting_turn。
 - 识别到别家牌河新增一张弃牌后的 8 秒内、自己手牌 13 张且合计合法时，会显示 `call` 窗口，按 q 值列出吃/碰/杠/过/和了等可选项；这是视觉触发的建议，不读取游戏按钮。
+- 录制默认 250ms/帧（原来 500ms），用于覆盖摸牌/弃牌动画；手牌从 14→13 时，如果牌河或副露还没变化，先保留上一帧的 14 张手牌，避免动画过渡帧让建议消失。
 - 副露识别尚不完整，有副露时会带 `WARN`；可鸣牌建议在动画/遮挡导致牌河识别不到时可能不弹出。
 - `live_watch` 的日志在 `tools/advisor/data/live/live_watch.log`，建议历史可选写 `--jsonl`。
 

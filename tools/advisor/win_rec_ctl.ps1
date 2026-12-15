@@ -1,4 +1,4 @@
-param([string]$Action = "status", [string]$Dir = "", [int]$PeriodMs = 500, [int]$Seconds = 21600)
+param([string]$Action = "status", [string]$Dir = "", [int]$PeriodMs = 250, [int]$Seconds = 21600)
 
 $ErrorActionPreference = 'SilentlyContinue'
 $base = if ($env:WIN_REC_BASE) { $env:WIN_REC_BASE } else { Join-Path $env:USERPROFILE 'dsh_sessions' }

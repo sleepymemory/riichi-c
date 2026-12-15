@@ -30,7 +30,7 @@ BASE = Path(
     os.environ.get("WIN_REC_BASE", rf"/mnt/c/Users/{WIN_USER}/dsh_sessions")
 )
 LOG = Path(__file__).resolve().parent / "data" / "rec_watch.log"
-PERIOD = 500
+PERIOD = 250
 
 
 def ctl(action: str, extra: list[str] | None = None) -> str:
