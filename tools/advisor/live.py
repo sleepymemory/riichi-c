@@ -43,6 +43,7 @@ class Tracker:
         self.rec = Recognizer(hand_model, tile_model=tile_model)
         self.state = None
         self.last_result = None
+        self.last_discard_ts = None
 
     def _blank(self):
         return dict(me=0, bakaze="E", jikaze="E", kyoku=1, honba=0, kyotaku=0,
@@ -79,12 +80,19 @@ class Tracker:
         if new_total == 0 and sum(len(x) for x in st["rivers"]) > 6 and st["hand"]:
             st["rivers"] = [[], [], [], []]
             st["melds"] = [[], [], [], []]
+            st["last_discard"] = None
+            st["last_discard_seat"] = None
+            self.last_discard_ts = None
 
-        # 牌河/副露：只增不减
+        # 牌河/副露：只增不减；记录最近一张弃牌与座位（0=自己，1=右家…）
         for k, side in enumerate(SIDES):
             new = [base(t) for t in r["rivers"].get(side) or []]
             if len(new) > len(st["rivers"][k]):
                 st["rivers"][k] = new
+                if new:
+                    st["last_discard"] = new[-1]
+                    st["last_discard_seat"] = k
+                    self.last_discard_ts = time.time()
             melds = r["melds"].get(side) or []
             if len(melds) > len(st["melds"][k]):
                 st["melds"][k] = melds

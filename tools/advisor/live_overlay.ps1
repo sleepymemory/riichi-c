@@ -86,6 +86,21 @@ try {
             $lblTop.Text = 'waiting for frame'
             $lblState.Text = ''
             $lblStatus.Text = 'no advice file'
+        } elseif ($j.status -eq 'call' -and $j.special -and $j.special.Count -gt 0) {
+            $sp = @($j.special)
+            $lblBest.Text = [string]$sp[0][0]
+            $lblBest.ForeColor = [System.Drawing.Color]::Cyan
+            $parts = New-Object System.Collections.ArrayList
+            foreach ($t in $sp) {
+                [void]$parts.Add(("{0} {1:N2}" -f [string]$t[0], [double]$t[1]))
+            }
+            $lblTop.Text = ($parts -join '  |  ')
+            $st = $j.state
+            $dora = @($st.dora) -join ','
+            $scores = @($st.scores) -join '/'
+            $lblState.Text = ("{0}{1} {2}h | dora {3} | {4} | hand {5}" -f $st.bakaze, $st.kyoku, $st.honba, $dora, $scores, $st.hand_len)
+            $lblStatus.Text = 'CALL WINDOW (you click)'
+            $lblStatus.ForeColor = [System.Drawing.Color]::LightCyan
         } elseif ($j.status -eq 'advice' -and $j.top -and $j.top.Count -gt 0) {
             $top = @($j.top)
             $lblBest.Text = [string]$top[0][0]

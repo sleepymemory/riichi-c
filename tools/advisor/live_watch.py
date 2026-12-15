@@ -174,8 +174,40 @@ def main(argv=None) -> int:
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra=f"hand+meld={total}, not 13/14")
         elif total == 13:
-            payload = make_payload("waiting_turn", tr, frame, frame_ms, session, warnings=warnings,
-                                   extra="waiting for your draw (13 tiles)")
+            state_hand = state.get("hand") or []
+            state_melds = (state.get("melds") or [[]])[0]
+            last_seat = state.get("last_discard_seat")
+            recent = (tr.last_discard_ts is not None
+                      and time.time() - tr.last_discard_ts < 8.0)
+            if (state.get("last_discard") and last_seat not in (None, 0) and recent
+                    and raw_hand == state_hand and len(self_melds) == len(state_melds)):
+                try:
+                    call_state = dict(state)
+                    call_state["phase"] = 3  # 鸣牌窗口
+                    adv = suggest.suggest_state(eng, sess, call_state, top=1)
+                    mask = adv.get("mask") or []
+                    call_legal = any(mask[i] for i in range(38, 45))
+                    best_by_name = {}
+                    for name, q in (adv.get("special") or []):
+                        q = float(q)
+                        if name not in best_by_name or q > best_by_name[name]:
+                            best_by_name[name] = q
+                    if call_legal and best_by_name:
+                        opts = sorted(best_by_name.items(), key=lambda kv: -kv[1])
+                        payload = make_payload(
+                            "call", tr, frame, frame_ms, session,
+                            special=[[n, round(q, 3)] for n, q in opts],
+                            warnings=warnings, extra="call window")
+                    else:
+                        payload = make_payload("waiting_turn", tr, frame, frame_ms, session,
+                                               warnings=warnings,
+                                               extra="waiting for your draw (13 tiles)")
+                except Exception as exc:  # noqa: BLE001
+                    payload = make_payload("error", tr, frame, frame_ms, session, warnings=warnings,
+                                           extra=f"{type(exc).__name__}: {exc}")
+            else:
+                payload = make_payload("waiting_turn", tr, frame, frame_ms, session, warnings=warnings,
+                                       extra="waiting for your draw (13 tiles)")
         else:
             state_hand = state.get("hand") or []
             state_melds = (state.get("melds") or [[]])[0]
