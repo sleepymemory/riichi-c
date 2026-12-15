@@ -8,7 +8,13 @@ enable_amp = false
 enable_compile = false
 
 [grp]
-state_file = 'build/models/grp8a.pth'
+# Mortal 自带的 GRP 是 7 维输入；grp8a.pth 是我们 8 维版本，不能直接加载。
+# grp_mortal.pth 由 build/models/grp.pth 转成 Mortal 期望的 {'model': state_dict} 格式。
+state_file = 'build/models/grp_mortal.pth'
+
+[grp.network]
+hidden_size = 64
+num_layers = 2
 
 [resnet]
 conv_channels = 192

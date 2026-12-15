@@ -141,6 +141,10 @@ class Konv:
             # 部分对局牌谱把大明杠编码成 type=1 的 4 张牌
             pos = pos_of_kan(ev.seat, ev.target)
             tiles = [tcode(t) for t in ev.tiles]
+            called = tcode(ev.tile)
+            if called in tiles:
+                tiles.remove(called)
+                tiles.insert(pos // 2, called)
             s = ""
             for i, t in enumerate(tiles):
                 s += ("m" + t) if i == pos // 2 else t
@@ -159,6 +163,10 @@ class Konv:
         elif k == "daiminkan":
             pos = pos_of_kan(ev.seat, ev.target)
             tiles = [tcode(t) for t in ev.tiles]
+            called = tcode(ev.tile)
+            if called in tiles:
+                tiles.remove(called)
+                tiles.insert(pos // 2, called)
             s = ""
             for i, t in enumerate(tiles):
                 s += ("m" + t) if i == pos // 2 else t
