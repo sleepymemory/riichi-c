@@ -113,6 +113,8 @@ def summarize(st: dict, res: dict) -> dict:
         "rivers": [len(x) for x in (st.get("rivers") or [])],
         "wall_left": st.get("wall_left"),
         "phase": st.get("phase"),
+        "last_discard": st.get("last_discard"),
+        "last_discard_seat": st.get("last_discard_seat"),
         "hand_confidence": res.get("hand_confidence"),
     }
 

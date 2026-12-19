@@ -7,7 +7,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from tools.advisor import align, paipu, pipeline, session
+from tools.advisor import align, bridge, paipu, pipeline, session
 
 T0 = 1_760_000_000  # 任意固定 unix 时间
 
@@ -159,6 +159,25 @@ class TestAlign(unittest.TestCase):
         rows = align.assign(decisions, frames, offsets)
         self.assertEqual([r["frame"] for r in rows], [1, 2, 3])
         self.assertTrue(all(r["conf"] > 0.5 for r in rows))
+
+
+class TestBridgeSnapshot(unittest.TestCase):
+    def test_chi_only_from_left_seat(self):
+        so = Path(__file__).resolve().parents[1] / "build" / "librp.so"
+        eng = bridge.Engine(str(so), 4)
+        st = dict(me=0, bakaze="E", jikaze="E", kyoku=1, honba=0, kyotaku=0,
+                  scores=[25000] * 4,
+                  hand=["2m", "3m", "1p", "2p", "3p", "4p", "5p", "6p", "7p", "8p", "9p", "E", "E"],
+                  melds=[[], [], [], []], rivers=[[], [], [], []],
+                  dora=["9s"], ura=[], wall_left=70, phase=3, last_tsumo=None,
+                  last_discard="1m", last_discard_seat=3,
+                  riichi=[False] * 4, riichi_accepted=[False] * 4, doras_seen=0)
+        for seat in (1, 2):
+            s2 = dict(st); s2["last_discard_seat"] = seat
+            _, mask, _ = bridge.encode_state(eng, s2)
+            self.assertFalse(any(mask[38:41]), f"chi must be illegal from seat {seat}")
+        _, mask, _ = bridge.encode_state(eng, st)
+        self.assertTrue(any(mask[38:41]), "chi must be legal from left seat 3")
 
 
 class TestPipeline(unittest.TestCase):

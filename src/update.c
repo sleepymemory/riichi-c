@@ -1255,7 +1255,10 @@ static void snap_compute_cans(rp_ps *ps, const rp_snapshot *s, int is_ron_turn)
         ps->last_kawa_tile = (int16_t)tile;
         c->target_actor = s->last_discard_seat;
         c->can_ron_agari = (uint8_t)agari_has_yaku(ps, tid, 1);
-        set_can_chi_from_tile(ps, tile);
+        /* 吃只能使用上家（相对座位 3）打出的牌；碰/杠/和不受座位限制。 */
+        if (s->last_discard_seat == 3) {
+            set_can_chi_from_tile(ps, tile);
+        }
         c->can_pon = (uint8_t)(ps->tehai[tid] >= 2);
         c->can_daiminkan = (uint8_t)(ps->tehai[tid] >= 3);
     }
