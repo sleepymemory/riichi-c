@@ -48,6 +48,22 @@ SELF_WIND_BOXES = {
 SELF_WIND_BY_RED = {"tl": "N", "bl": "E", "br": "S", "tr": "W"}
 
 
+def _ankan_backs(img, group) -> bool:
+    """暗杠在截图里只有两张正面，两侧是大块橙色牌背；确认不是漏读的吃/碰。"""
+    x0 = max(0, min(b[0] for b in group) - 120)
+    x1 = min(img.shape[1], max(b[2] for b in group) + 120)
+    y0 = max(0, min(b[1] for b in group) - 30)
+    y1 = min(img.shape[0], max(b[3] for b in group) + 30)
+    reg = img[y0:y1, x0:x1]
+    if reg.size == 0:
+        return False
+    r = reg[..., 0].astype("int16")
+    g = reg[..., 1].astype("int16")
+    b = reg[..., 2].astype("int16")
+    orange = (r > 175) & (g > 95) & (g < 210) & (b < 100)
+    return int(orange.sum()) >= 3000
+
+
 def _boxes(slots):
     """兼容 layout 的各种返回：4 元组 / (box, raised) / (box, area)。"""
     out = []
@@ -133,7 +149,7 @@ class Recognizer:
                 out[side] = []      # TODO 缺样本，位置未标定
                 continue
             slots = [tuple(int(v) for v in b[:4]) for b in L.meld_slots(img, side)]
-            groups = L.group_melds(slots)
+            groups = L.group_melds(slots, min_size=2 if side == "self" else 3)
             melds = []
             for g in groups:
                 names, probs = [], []
@@ -158,6 +174,15 @@ class Recognizer:
                 if not names:
                     continue
                 probs = np.array(probs)
+                # 暗杠只露出两张正面；四周大块橙背是识别它的依据，
+                # 否则会被当成「只有 2 张的残缺副露」丢掉，整套手牌会少算 2 张。
+                if len(names) == 2 and side == "self":
+                    if names[0] == names[1] and _ankan_backs(img, g):
+                        melds.append({"type": "ankan", "tiles": [names[0]] * 4,
+                                      "confidence": round(float(probs.mean()), 3)})
+                    continue
+                if len(names) < 3:
+                    continue
                 cnt = {}
                 for n in names:
                     cnt[n] = cnt.get(n, 0) + 1

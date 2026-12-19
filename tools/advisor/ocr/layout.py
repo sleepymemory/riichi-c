@@ -65,7 +65,9 @@ HAND_TOP_BAND = (1198, 1312)
 
 # ---------------------------------------------------------------- 副露区域
 MELD_REGION = {
-    "self": (2085, 1305, 2586, 1495),   # 实测 f0315：吃 2109-2443
+    # 暗杠显示为「橙背 + 两张正面 + 橙背」，整组从 x≈1970 开始；
+    # 旧区域从 2085 起会把左侧橙背切掉，导致只看到 2 张正面而被当成无效副露。
+    "self": (1950, 1290, 2586, 1500),   # 实测 f0315：吃 2109-2443；当前暗杠 1970-2440
     "top": (300, 40, 720, 215),         # 实测 f0094：对家两个碰在左上角（旋转）
     # TODO 本 session 没有上家/下家的副露样本，下面按对称位置猜，默认关闭以避开假阳性
     "left": None,
@@ -127,6 +129,10 @@ def _faces_in(img_rgb, box, min_area=900, min_side=24):
         if bw < min_side or bh < min_side:
             continue
         if not (0.35 < bw / bh < 2.8):
+            continue
+        # 牌背（橙面+浅色边框）也会形成一个亮色连通域，但内部亮像素很少；
+        # 正常牌面的亮区填充率约 0.6，这里挡掉牌背，避免把暗杠读成 3 张副露。
+        if n < 0.30 * bw * bh:
             continue
         out.append((x0 + bx0, y0 + by0, x0 + bx1, y0 + by1, n))
     return out
@@ -361,8 +367,12 @@ def meld_slots(img, side):
     return sorted(boxes, key=lambda f: (f[1] if side != "self" else f[0], f[0]))
 
 
-def group_melds(slots, gap: int = 26):
-    """把沿 x 轴相邻的副露牌分成若干组（3/4 张）。"""
+def group_melds(slots, gap: int = 26, min_size: int = 3):
+    """把沿 x 轴相邻的副露牌分成若干组。
+
+    普通吃/碰为 3 张；暗杠在画面里只有两张正面（另两张是橙背），
+    自家调用时可传 min_size=2，再由识别器用橙背像素确认。
+    """
     if not slots:
         return []
     xs = sorted(slots, key=lambda f: f[0])
@@ -373,7 +383,7 @@ def group_melds(slots, gap: int = 26):
             groups[-1].append(f)
         else:
             groups.append([f])
-    return [g for g in groups if len(g) >= 3]
+    return [g for g in groups if len(g) >= min_size]
 
 
 def dora_slots(img):
