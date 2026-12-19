@@ -46,6 +46,9 @@ class Tracker:
         self.last_discard_ts = None
         self._river_candidate = {}
         self._meld_candidate = {}
+        # phase=1 只表示「自己刚吃/碰后还没出牌」；普通摸牌后的 14 张
+        # 必须是 phase=0，否则 C 侧不会给立直/自摸和了的 mask。
+        self._after_call = False
 
     def _blank(self):
         return dict(me=0, bakaze="E", jikaze="E", kyoku=1, honba=0, kyotaku=0,
@@ -114,10 +117,12 @@ class Tracker:
             st["last_discard"] = None
             st["last_discard_seat"] = None
             self.last_discard_ts = None
+            self._after_call = False
 
         # 牌河/副露：牌河只增不减，且新增必须连续两帧一致才采纳。
         # 发牌/摸牌动画里 OCR 偶尔会把同一张牌读成 4 张（例如 8s×4、F×4）；
         # 这类假牌河如果直接写入，旧逻辑再也不会把它缩回去。
+        self_river_accepted = False
         for k, side in enumerate(SIDES):
             new = list(r["rivers"].get(side) or [])
             cur = st["rivers"][k]
@@ -138,6 +143,8 @@ class Tracker:
                 st["last_discard"] = new[-1]
                 st["last_discard_seat"] = k
                 self.last_discard_ts = time.time()
+                if k == 0:
+                    self_river_accepted = True
             melds = r["melds"].get(side) or []
             cur_melds = st["melds"][k]
             if len(melds) > len(cur_melds):
@@ -156,9 +163,14 @@ class Tracker:
             else:
                 self._meld_candidate.pop(side, None)
 
-        # phase=1 只在合计 14 张时置位；有副露后纯手牌可能只有 11/8/5 张。
         total_hand = len(st["hand"]) + 3 * len(st["melds"][0])
-        st["phase"] = 1 if total_hand == 14 else 0
+        if self_river_accepted or total_hand <= 13:
+            self._after_call = False
+        elif self_meld_grew and total_hand == 14:
+            self._after_call = True
+        # 普通摸牌后的 14 张是 phase=0（可立直/自摸）；只有吃/碰后
+        # 直接出牌的 14 张才是 phase=1。
+        st["phase"] = 1 if (total_hand == 14 and self._after_call) else 0
 
         if r.get("dora_indicators"):
             st["dora"] = list(r["dora_indicators"])
@@ -194,6 +206,7 @@ class Tracker:
             self._hand_candidate = None
             self._river_candidate = {}
             self.last_discard_ts = None
+            self._after_call = False
         old_scores = list(st.get("scores") or [])
         if r.get("scores") and all(s is not None for s in r["scores"]):
             new_scores = [int(x) for x in r["scores"]]
