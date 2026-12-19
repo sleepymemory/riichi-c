@@ -151,7 +151,9 @@ def snapshot_from_state(st: dict) -> Snapshot:
             if idx >= 4:
                 break
             sm = s.melds[rp_ * 4 + idx]
-            types = {"chi": 0, "pon": 1, "daiminkan": 2, "ankan": 3, "kakan": 4}
+            types = {"chi": 0, "pon": 1, "daiminkan": 2, "ankan": 3, "kakan": 4,
+                     # 识别器只给出泛化类型；四张同牌先按暗杠编码，避免缺键直接崩。
+                     "kan": 3}
             sm.type = types[m.get("type", "pon")]
             sm.from_ = int(m.get("from", -1)) & 0xFF
             sm.len = len(m["tiles"])

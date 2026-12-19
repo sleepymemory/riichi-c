@@ -254,10 +254,15 @@ def main(argv=None) -> int:
             print(f"[live_watch] {time.strftime('%H:%M:%S')} {payload['status']} "
                   f"{payload.get('extra', '')} top={payload.get('top')}", flush=True)
             last_status = payload["status"]
-        if log_path and payload["status"] == "advice":
+        if log_path:
             log_path.parent.mkdir(parents=True, exist_ok=True)
+            if payload["status"] in ("advice", "call"):
+                row = payload
+            else:
+                row = {k: payload.get(k) for k in
+                       ("ts", "status", "session", "frame", "frame_ms", "extra")}
             with log_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         return payload
 
     if a.image:
