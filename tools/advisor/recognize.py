@@ -202,12 +202,14 @@ class Recognizer:
                 raw_groups = L.group_melds(slots, min_size=3)
                 groups = []
                 for g in raw_groups:
-                    n = len(g)
-                    step = 3 if n % 3 == 0 else (4 if n % 4 == 0 else n)
-                    for i in range(0, n, step):
+                    i = 0
+                    while i < len(g):
+                        rem = len(g) - i
+                        step = 4 if rem == 4 else 3
                         part = g[i:i + step]
                         if len(part) >= 3:
                             groups.append(part)
+                        i += step
             melds = []
 
             def box_candidates(b):

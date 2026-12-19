@@ -145,13 +145,15 @@ class Tracker:
                 # 需要连续两帧一致才替换。
                 st["melds"][k] = melds
                 self._meld_candidate.pop(side, None)
-            elif len(melds) == len(cur_melds) and melds and melds != cur_melds:
+            elif melds != cur_melds:
+                # 同数量改写（吃/碰被高亮读错）或数量减少（回放画面误检的副露
+                # 残留到真实对局）都需要连续两帧一致才替换；数量减少时清空/缩小。
                 if self._meld_candidate.get(side) == melds:
                     st["melds"][k] = melds
                     self._meld_candidate.pop(side, None)
                 else:
                     self._meld_candidate[side] = melds
-            elif melds == cur_melds:
+            else:
                 self._meld_candidate.pop(side, None)
 
         # phase=1 只在合计 14 张时置位；有副露后纯手牌可能只有 11/8/5 张。
