@@ -85,6 +85,11 @@ class Recognizer:
             p1 = DATA / "tiles_v1.pt"
             model = (p1 if p1.exists() else DATA / "hand_cnn_v6.pt") if (p1.exists() or (DATA / "hand_cnn_v6.pt").exists()) else DATA / "hand_cnn.pt"
         self.clf = Classifier(model)
+        if tile_model is None:
+            # 河/副露用当日样本微调后的分类器（若已生成）；手牌仍用主模型。
+            p3 = DATA / "tiles_v3.pt"
+            if p3.exists():
+                tile_model = p3
         self.tile_clf = Classifier(tile_model) if tile_model else self.clf
         self.meld_clf = Classifier(meld_model) if meld_model else self.tile_clf
         self.ocr = None
@@ -194,9 +199,11 @@ class Recognizer:
                 continue
             slots = [tuple(int(v) for v in b[:4]) for b in L.meld_slots(img, side)]
             if side == "self":
-                groups = L.self_meld_groups(img, slots)
+                group_variants = [L.self_meld_groups(img, slots)]
             elif side in ("left", "right"):
-                groups = L.group_melds_vertical(slots, img, min_size=3)
+                # 7/10 张竖排副露可能是 3+4 或 4+3（别家杠以 4 张正面显示），
+                # 多给几个分组，让牌面分类器选最像合法副露的那个。
+                group_variants = L.group_melds_vertical_variants(slots, img, min_size=3)
             else:
                 # 对家副露横排在桌沿，相邻两组之间间隙很小，group_melds 会
                 # 把 6/9 张并成一组；按 3 张（或 4 张杠）再切成单组。
@@ -211,9 +218,13 @@ class Recognizer:
                         if len(part) >= 3:
                             groups.append(part)
                         i += step
-            melds = []
+                group_variants = [groups]
+
+            cand_cache = {}
 
             def box_candidates(b):
+                if b in cand_cache:
+                    return cand_cache[b]
                 crop = img[b[1]:b[3], b[0]:b[2]]
                 # 被鸣/副露的牌可能横置；左右两家的整组牌也会旋转，枚举四个方向。
                 rots = (ROT[side], ROT[side] + 180)
@@ -229,7 +240,9 @@ class Recognizer:
                         sc = float(probs[j])
                         if sc > cand.get(nm, -1.0):
                             cand[nm] = sc
-                return sorted(cand.items(), key=lambda kv: -kv[1])[:12]
+                res = sorted(cand.items(), key=lambda kv: -kv[1])[:12]
+                cand_cache[b] = res
+                return res
 
             def meld_valid(labels):
                 bases = [canon(x) for x in labels]
@@ -242,14 +255,14 @@ class Recognizer:
                             and len(set(nums)) == 3 and nums[2] - nums[0] == 2)
                 return False
 
-            for g in groups:
+            def decode_group(g):
                 # 一张副露最多 4 张；超过 4 张说明区域/分组异常，宁可跳过也不做
                 # 组合爆炸（历史上 7 张一组曾导致单帧 OCR 卡 20 秒）。
                 if not (2 <= len(g) <= 4):
-                    continue
+                    return None
                 ranked = [box_candidates(b) for b in g]
                 if not ranked or any(not r for r in ranked):
-                    continue
+                    return None
                 # 先取各牌在四个朝向中的候选，再在「整组必须是一组吃/碰/杠」
                 # 的约束下解码；单张牌方向/置信度接近时不会拼出乱七八糟的牌型。
                 # 组合数也设硬上限，防止将来区域变化再次拖死实时识别。
@@ -282,12 +295,12 @@ class Recognizer:
                 # 否则会被当成「只有 2 张的残缺副露」丢掉，整套手牌会少算 2 张。
                 if len(names) == 2:
                     if canon(names[0]) == canon(names[1]) and _ankan_backs(img, g):
-                        melds.append({"type": "ankan" if side == "self" else "kan",
-                                      "tiles": [names[0]] * 4,
-                                      "confidence": round(float(probs.mean()), 3)})
-                    continue
+                        return {"type": "ankan" if side == "self" else "kan",
+                                "tiles": [names[0]] * 4,
+                                "confidence": round(float(probs.mean()), 3)}
+                    return None
                 if len(names) < 3:
-                    continue
+                    return None
                 bases = [canon(n) for n in names]
                 cnt = {}
                 for n in bases:
@@ -300,10 +313,23 @@ class Recognizer:
                 else:
                     kind = "chi"
                 if conf < 0.15 or not (3 <= len(names) <= 4):
-                    continue
-                melds.append({"type": kind, "tiles": names,
-                              "confidence": round(conf, 3)})
-            out[side] = melds
+                    return None
+                return {"type": kind, "tiles": names,
+                        "confidence": round(conf, 3)}
+
+            best_melds, best_score = [], -1.0
+            for groups in group_variants:
+                cur, score = [], 0.0
+                for g in groups:
+                    m = decode_group(g)
+                    if m is not None:
+                        cur.append(m)
+                        score += float(m["confidence"]) * len(m["tiles"])
+                # 同分时优先覆盖更多副露、再用置信度；避免 3+4 分组丢掉一张杠。
+                key = (len(cur), score)
+                if key > (len(best_melds), best_score):
+                    best_melds, best_score = cur, score
+            out[side] = best_melds
         return out
 
     # ---------- 宝牌指示牌 ----------

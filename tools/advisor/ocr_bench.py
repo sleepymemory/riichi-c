@@ -36,13 +36,14 @@ def main():
     ap.add_argument("--raw-dir", required=True)
     ap.add_argument("--out", default=None)
     ap.add_argument("--tile-model", default=None)
+    ap.add_argument("--model", default=None, help="手牌/主分类器；不传用 Recognizer 默认")
     ap.add_argument("--limit", type=int, default=0)
     a = ap.parse_args()
 
     doc = P.load(a.paipu, a.me, None).result()
     decs = doc["decisions"]
     comp = json.loads(Path(a.compare).read_text())
-    rec = Recognizer(tile_model=a.tile_model)
+    rec = Recognizer(model=a.model, tile_model=a.tile_model)
     raw = Path(a.raw_dir)
     totals = Counter()
     rows = []

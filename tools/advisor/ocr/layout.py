@@ -70,7 +70,7 @@ MELD_REGION = {
     "self": (1950, 1180, 2586, 1510),   # 实测 f0315：吃 2109-2443；当前暗杠 1970-2440
     "top": (300, 40, 1250, 200),         # 实测 f0094/f00834：对家副露在顶部 y≈104-167；y 再大会把牌河最上排放进来
     # 实测 f05338：上家（左）副露竖排在左下角；f10832/f04125：下家（右）副露竖排在右上角。
-    "left": (0, 600, 440, 1480),
+    "left": (0, 480, 440, 1480),
     "right": (1960, 80, 2300, 640),
 }
 MELD_ROT = {"self": 0, "left": 90, "right": 90, "top": 180}
@@ -256,7 +256,10 @@ def hand_slots(img):
             faces.sort(key=lambda f: f[0])
             clusters, cur = [], [faces[0]]
             for f in faces[1:]:
-                if f[0] - cur[-1][2] < 60:
+                # 出牌动画会把手牌中间拉开一个约 130px 的缺口（悬空牌正在
+                # 离手），旧 <60 会把同一排手牌拆成两簇，右半截被当成自家
+                # 副露。手牌区同一行内 180px 以内的缺口按同一簇处理。
+                if f[0] - cur[-1][2] < 180:
                     cur.append(f)
                 else:
                     clusters.append(cur)
@@ -525,6 +528,17 @@ def meld_slots(img, side):
         # 左右两家的副露牌是横置的（框宽>高）；竖置的牌背白边/手牌会被
         # 面连通域误收，用宽高比过滤掉。
         boxes = [b for b in boxes if (b[2] - b[0]) > (b[3] - b[1]) * 1.05]
+
+        def orange_frac(b):
+            x0, y0, x1, y1 = b[:4]
+            reg = arr[y0:y1, x0:x1].astype("int16")
+            r, g, bl = reg[..., 0], reg[..., 1], reg[..., 2]
+            org = (r > 175) & (g > 95) & (g < 210) & (bl < 100)
+            return float(org.mean()) if org.size else 0.0
+
+        # 杠的橙背有时也被面连通域收进来；去掉橙背框，让 4 张杠按
+        # 「2 张正面 + ankan_backs」的既有路径识别（f03525 右家 1m 杠）。
+        boxes = [b for b in boxes if orange_frac(b) <= 0.5]
     if side == "left":
         # 左家手牌少时把副露往右上推成斜线；按斜线过滤，避免把自家手牌左端
         # （x≈300, y≥1280）或左侧按钮误当成副露。
@@ -555,17 +569,18 @@ def group_melds(slots, gap: int = 26, min_size: int = 3):
     return [g for g in groups if len(g) >= min_size]
 
 
-def group_melds_vertical(slots, img=None, min_size: int = 3):
-    """左右两家的副露沿 y 轴竖排。
+def group_melds_vertical_variants(slots, img=None, min_size: int = 3, limit: int = 16):
+    """左右两家副露的分组候选。
 
     普通吃/碰每 3 张一组；暗杠只露 2 张正面（两侧橙背）；加杠是
-    3 张竖排 + 第 4 张横置在旁边，在画面上表现为同一 y 高度上的
-    两个正面框，据此把这一组认成 4 张，避免把 7 张分成 3+3+1。
+    3 张竖排 + 第 4 张横置在旁边（同一 y 高度的双框）；别家的
+    明杠/加杠也可能以 4 张正面竖排显示。7 张可能是 3+4 或 4+3，
+    因此这里返回多个合法分组，由识别器按牌面置信度选最佳。
     """
     if not slots:
         return []
     ys = sorted(slots, key=lambda b: (b[1] + b[3]) / 2)
-    groups = []
+    fixed = []
     used = [False] * len(ys)
 
     def cy(b):
@@ -582,27 +597,69 @@ def group_melds_vertical(slots, img=None, min_size: int = 3):
         cand = [j for j in range(len(ys)) if not used[j] and j not in (i, i + 1)]
         cand.sort(key=lambda j: abs(cy(ys[j]) - (cy(ys[i]) + cy(ys[i + 1])) / 2))
         chosen = sorted([i, i + 1] + cand[:2])
-        groups.append([ys[j] for j in chosen])
+        fixed.append([ys[j] for j in chosen])
         for j in chosen:
             used[j] = True
 
     rest = [ys[j] for j in range(len(ys)) if not used[j]]
-    i = 0
-    while i < len(rest):
-        if (img is not None and i + 1 < len(rest)
-                and ankan_backs(img, [rest[i], rest[i + 1]])):
-            groups.append(rest[i:i + 2])
-            i += 2
-        elif i + 2 < len(rest):
-            groups.append(rest[i:i + 3])
-            i += 3
-        elif len(rest) - i >= min_size:
-            groups.append(rest[i:])
-            i = len(rest)
-        else:
-            break
-    groups.sort(key=lambda g: min(cy(b) for b in g))
-    return groups
+    n = len(rest)
+
+    # 只有当剩余牌能完整分成 3/4 张（以及确认的 2 张暗杠）时才枚举；
+    # 动画中的残片不发散成大量无意义组合。
+    def rec(i, acc):
+        if i == n:
+            variants.append(acc)
+            return
+        if img is not None and i + 1 < n and ankan_backs(img, [rest[i], rest[i + 1]]):
+            rec(i + 2, acc + [rest[i:i + 2]])
+        for k in (3, 4):
+            if i + k <= n:
+                rec(i + k, acc + [rest[i:i + k]])
+
+    variants = []
+    if n == 0:
+        variants = [[]]
+    elif n % 3 == 0 or n % 3 == 1 or (img is not None and n >= 2):
+        rec(0, [])
+        if len(variants) > limit:
+            variants = variants[:limit]
+    if not variants:
+        # 最后一组不足 3 张时保留旧行为（可能是刚出现的牌/动画）。
+        variants = [[]]
+        i = 0
+        while i < n:
+            if img is not None and i + 1 < n and ankan_backs(img, [rest[i], rest[i + 1]]):
+                variants[0].append(rest[i:i + 2])
+                i += 2
+            elif i + 2 < n:
+                variants[0].append(rest[i:i + 3])
+                i += 3
+            elif n - i >= min_size:
+                variants[0].append(rest[i:])
+                i = n
+            else:
+                break
+
+    out = []
+    for v in variants:
+        groups = fixed + v
+        groups.sort(key=lambda g: min(cy(b) for b in g))
+        out.append(groups)
+    # 去重（固定横置组可能使不同 rest 变体等价）
+    uniq = []
+    seen = set()
+    for g in out:
+        key = tuple(tuple(grp) for grp in g)
+        if key not in seen:
+            seen.add(key)
+            uniq.append(g)
+    return uniq
+
+
+def group_melds_vertical(slots, img=None, min_size: int = 3):
+    """左右两家的副露沿 y 轴竖排；返回第一个合法分组（兼容旧调用方）。"""
+    vs = group_melds_vertical_variants(slots, img=img, min_size=min_size)
+    return vs[0] if vs else []
 
 
 def dora_slots(img):
