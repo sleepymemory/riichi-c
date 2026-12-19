@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import time
 from pathlib import Path
@@ -27,7 +28,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from tools.advisor.ocr import layout as L
-from tools.advisor.ocr.tiles import Classifier, prepare, red_five
+from tools.advisor.ocr.tiles import Classifier, canon, prepare, red_five
 
 OCR_DIR = Path(__file__).resolve().parent / "ocr"
 DATA = Path(__file__).resolve().parent / "data" / "ocr"
@@ -61,7 +62,7 @@ def _ankan_backs(img, group) -> bool:
     g = reg[..., 1].astype("int16")
     b = reg[..., 2].astype("int16")
     orange = (r > 175) & (g > 95) & (g < 210) & (b < 100)
-    return int(orange.sum()) >= 8000
+    return int(orange.sum()) >= 6000
 
 
 def _boxes(slots):
@@ -79,12 +80,13 @@ def _boxes(slots):
 
 class Recognizer:
     def __init__(self, model: str | Path | None = None, glyphs: str | Path | None = None,
-                 tile_model: str | Path | None = None):
+                 tile_model: str | Path | None = None, meld_model: str | Path | None = None):
         if model is None:
             p1 = DATA / "tiles_v1.pt"
             model = (p1 if p1.exists() else DATA / "hand_cnn_v6.pt") if (p1.exists() or (DATA / "hand_cnn_v6.pt").exists()) else DATA / "hand_cnn.pt"
         self.clf = Classifier(model)
         self.tile_clf = Classifier(tile_model) if tile_model else self.clf
+        self.meld_clf = Classifier(meld_model) if meld_model else self.tile_clf
         self.ocr = None
         gp = Path(glyphs) if glyphs else DATA / "glyphs.npz"
         if gp.exists():
@@ -135,10 +137,51 @@ class Recognizer:
                 out[side], conf[side] = [], 1.0
                 continue
             rot = ROT[side]
-            crops = [prepare(img[s[1]:s[3], s[0]:s[2]], rot=rot) for (s, _) in slots]
-            names, probs = self._tile_names(crops)
-            out[side] = names
-            conf[side] = float(np.mean(probs.max(1))) if probs is not None and len(probs) else 0.0
+            # 左右/对家牌河里的最后一张会转回正面显示（不是该家的固定朝向），
+            # 且左家牌河随 y 有轻微斜移，固定格位裁到牌边会少字/读错。
+            # 用连通域找到实际牌面，按最近格位吸附取 crop；数量仍由格位决定。
+            faces = []
+            if side != "self":
+                for f in L._faces_in(img, L.RIVER_REGION[side], min_area=1200, min_side=20):
+                    b = tuple(int(v) for v in f[:4])
+                    if side in ("left", "right"):
+                        if b[2] - b[0] < 45 or (b[2] - b[0]) <= (b[3] - b[1]):
+                            continue
+                    else:
+                        if b[3] - b[1] < 45:
+                            continue
+                    faces.append(b)
+            used = set()
+            crops = []
+            for (s, _) in slots:
+                box = s
+                if faces:
+                    c = ((s[0] + s[2]) / 2, (s[1] + s[3]) / 2)
+                    best, bd = None, 1e9
+                    for k, f in enumerate(faces):
+                        if k in used:
+                            continue
+                        d = ((f[0] + f[2]) / 2 - c[0]) ** 2 + ((f[1] + f[3]) / 2 - c[1]) ** 2
+                        if d < bd:
+                            best, bd = k, d
+                    if best is not None and bd < 45 * 45:
+                        used.add(best)
+                        box = faces[best]
+                crops.append(box)
+            rots = (0,) if side == "self" else (rot, 0)
+            best_names, best_probs = [], []
+            for b in crops:
+                crop = img[b[1]:b[3], b[0]:b[2]]
+                best_name, best_score = "?", -1.0
+                for rr in rots:
+                    n1, p1 = self._tile_names([prepare(crop, rot=rr)])
+                    sc = float(p1.max(1)[0]) if p1 is not None and len(p1) else 0.0
+                    if sc > best_score:
+                        best_name, best_score = n1[0], sc
+                best_names.append(best_name)
+                best_probs.append(max(0.0, best_score))
+            out[side] = best_names
+            conf[side] = float(np.mean(best_probs)) if best_probs else 0.0
         return out, conf
 
     # ---------- 副露 ----------
@@ -151,43 +194,91 @@ class Recognizer:
             slots = [tuple(int(v) for v in b[:4]) for b in L.meld_slots(img, side)]
             if side == "self":
                 groups = L.self_meld_groups(img, slots)
+            elif side in ("left", "right"):
+                groups = L.group_melds_vertical(slots, img, min_size=3)
             else:
-                groups = L.group_melds(slots, min_size=3)
+                # 对家副露横排在桌沿，相邻两组之间间隙很小，group_melds 会
+                # 把 6/9 张并成一组；按 3 张（或 4 张杠）再切成单组。
+                raw_groups = L.group_melds(slots, min_size=3)
+                groups = []
+                for g in raw_groups:
+                    n = len(g)
+                    step = 3 if n % 3 == 0 else (4 if n % 4 == 0 else n)
+                    for i in range(0, n, step):
+                        part = g[i:i + step]
+                        if len(part) >= 3:
+                            groups.append(part)
             melds = []
+
+            def box_candidates(b):
+                crop = img[b[1]:b[3], b[0]:b[2]]
+                # 被鸣/副露的牌可能横置；左右两家的整组牌也会旋转，枚举四个方向。
+                rots = (ROT[side], ROT[side] + 180)
+                if crop.shape[1] > crop.shape[0] * 1.15:
+                    rots = (ROT[side] + 90, ROT[side] - 90,
+                            ROT[side] + 180, ROT[side])
+                cand = {}
+                for rr in rots:
+                    _, pr, _ = self.meld_clf.predict([prepare(crop, rot=rr)])
+                    probs = pr[0]
+                    for j in np.argsort(-probs)[:12]:
+                        nm = self.meld_clf.classes[int(j)]
+                        sc = float(probs[j])
+                        if sc > cand.get(nm, -1.0):
+                            cand[nm] = sc
+                return sorted(cand.items(), key=lambda kv: -kv[1])[:12]
+
+            def meld_valid(labels):
+                bases = [canon(x) for x in labels]
+                if len(set(bases)) == 1:
+                    return True
+                if len(labels) == 3 and all(
+                        len(x) == 2 and x[1] in "mps" for x in bases):
+                    nums = sorted(int(x[0]) for x in bases)
+                    return (len({x[1] for x in bases}) == 1
+                            and len(set(nums)) == 3 and nums[2] - nums[0] == 2)
+                return False
+
             for g in groups:
-                names, probs = [], []
-                for b in g:
-                    crop = img[b[1]:b[3], b[0]:b[2]]
-                    # 被鸣/副露的那张牌是横置的（宽>高），多朝向取置信度最高
-                    rots = (ROT[side], ROT[side] + 180)
-                    if crop.shape[1] > crop.shape[0] * 1.15:
-                        rots = (ROT[side] + 90, ROT[side] - 90,
-                                ROT[side] + 180, ROT[side])
-                    best = None
-                    for rr in rots:
-                        n, pr, _ = self.tile_clf.predict([prepare(crop, rot=rr)])
-                        v = float(pr.max(1)[0])
-                        if best is None or v > best[1]:
-                            best = (n[0], v)
-                    name = best[0]
-                    if name in RED_NAMES and red_five(crop, name[-1]):
-                        name = RED_NAMES[name]
-                    names.append(name)
-                    probs.append(best[1])
-                if not names:
+                ranked = [box_candidates(b) for b in g]
+                if not ranked or any(not r for r in ranked):
                     continue
-                probs = np.array(probs)
+                # 先取各牌在四个朝向中的候选，再在「整组必须是一组吃/碰/杠」
+                # 的约束下解码；单张牌方向/置信度接近时不会拼出乱七八糟的牌型。
+                best = None
+                for combo in itertools.product(*ranked):
+                    labels = [c[0] for c in combo]
+                    if not meld_valid(labels):
+                        continue
+                    conf = float(np.mean([c[1] for c in combo]))
+                    bases = [canon(x) for x in labels]
+                    # 候选表扩大后，凑出来的顺子明显多于刻子；用很小的先验抵消
+                    # 这种组合数偏差（顺序仍由置信度主导）。
+                    if len(set(bases)) == 1:
+                        conf += 0.03
+                    if best is None or conf > best[0]:
+                        best = (conf, labels)
+                if best is None:
+                    names = [r[0][0] for r in ranked]
+                    probs = np.array([r[0][1] for r in ranked])
+                    conf = float(probs.mean())
+                else:
+                    conf, names = best
+                    probs = np.ones(len(names)) * conf
+
                 # 暗杠只露出两张正面；四周大块橙背是识别它的依据，
                 # 否则会被当成「只有 2 张的残缺副露」丢掉，整套手牌会少算 2 张。
-                if len(names) == 2 and side == "self":
-                    if names[0] == names[1] and _ankan_backs(img, g):
-                        melds.append({"type": "ankan", "tiles": [names[0]] * 4,
+                if len(names) == 2:
+                    if canon(names[0]) == canon(names[1]) and _ankan_backs(img, g):
+                        melds.append({"type": "ankan" if side == "self" else "kan",
+                                      "tiles": [names[0]] * 4,
                                       "confidence": round(float(probs.mean()), 3)})
                     continue
                 if len(names) < 3:
                     continue
+                bases = [canon(n) for n in names]
                 cnt = {}
-                for n in names:
+                for n in bases:
                     cnt[n] = cnt.get(n, 0) + 1
                 top = max(cnt, key=cnt.get)
                 if len(names) >= 4:
@@ -196,8 +287,7 @@ class Recognizer:
                     kind = "pon"
                 else:
                     kind = "chi"
-                conf = float(probs.mean())
-                if conf < 0.5 or not (3 <= len(names) <= 4):
+                if conf < 0.15 or not (3 <= len(names) <= 4):
                     continue
                 melds.append({"type": kind, "tiles": names,
                               "confidence": round(conf, 3)})

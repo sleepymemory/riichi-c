@@ -340,6 +340,20 @@ class Parser:
                 take(self.hands[seat], c)
             except PaipuError as e:
                 self.warnings.append(f"t={t:.1f} 座{seat} {kind}: {e}")
+        # 被鸣走的牌从牌河里消失（界面只显示河里的牌，模型/实时状态也按可见牌河计）。
+        # 优先精确匹配赤五，其次按同种牌回退。
+        if target >= 0 and called:
+            river = self.rivers[target]
+            hit = next((i for i in range(len(river) - 1, -1, -1)
+                        if river[i].tile == called), None)
+            if hit is None:
+                base = kind_of(called)
+                hit = next((i for i in range(len(river) - 1, -1, -1)
+                            if kind_of(river[i].tile) == base), None)
+            if hit is None:
+                self.warnings.append(f"t={t:.1f} 座{seat} {kind}: 牌河里找不到 {called}")
+            else:
+                river.pop(hit)
         self.melds[seat].append({"type": kind, "tiles": tiles, "from": target})
         self.events.append(Event(t, kind, seat, called, tiles=list(tiles), target=target))
         self.mjai.append({"type": kind, "actor": seat, "target": target,

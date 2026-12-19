@@ -167,14 +167,26 @@ class GlyphOCR:
         for i, (src, ch) in enumerate(self.entries):
             self.by_src.setdefault(src, []).append(i)
 
-    def classify(self, bm: np.ndarray, source: str):
+    def classify_top(self, bm: np.ndarray, source: str, k: int = 3):
         idx = self.by_src.get(source) or []
         if not idx:
-            return None, 0.0
+            return []
         t = self.tpl[idx]
         s = (t * bm[None]).sum((1, 2)) / bm.size
-        i = int(np.argmax(s))
-        return self.entries[idx[i]][1], float(s[i])
+        out, seen = [], set()
+        for i in np.argsort(-s):
+            ch = self.entries[idx[int(i)]][1]
+            if ch in seen:
+                continue
+            seen.add(ch)
+            out.append((ch, float(s[int(i)])))
+            if len(out) >= k:
+                break
+        return out
+
+    def classify(self, bm: np.ndarray, source: str):
+        top = self.classify_top(bm, source, 1)
+        return top[0] if top else (None, 0.0)
 
     def read(self, arr, box, rot=0, source="auto", kind="auto"):
         bms, mask = read_raw(arr, box, rot, kind)
@@ -188,29 +200,75 @@ class GlyphOCR:
         return "".join(x for x in labels if x), scores, mask
 
     def read_scores(self, arr):
-        out, conf = {}, {}
+        # 每个座位保留多个候选（切分方式/数字可能错，单靠置信度容易把 13000 读成
+        # 73000）。四家点数加起来应等于 100000 减去场上立直棒，因此用总分约束做
+        # 全局选择；分数都是 100 的倍数。
+        cands, confs = [], []
         for seat in range(4):
             x0, y0, x1, y1 = BOX_SCORE[seat]
             sub = arr[y0:y1, x0:x1]
             if ROT_SCORE[seat]:
                 sub = np.asarray(Image.fromarray(sub).rotate(ROT_SCORE[seat], expand=True))
             mask = ink_masks(sub)["orange"]
-            best, best_sc = None, -2.0
-            for cells in score_candidates(mask):
-                digits, scores = [], []
-                for box in cells:
-                    lab, sc = self.classify(glyph_bitmap(mask, box), "score")
-                    if lab is None:
-                        break
-                    digits.append(lab)
-                    scores.append(sc)
-                if len(digits) != len(cells):
-                    continue
+            best_by_val = {}
+
+            def add_candidate(labels, scores):
+                if len(labels) != len(scores) or len(labels) < 3:
+                    return
+                text = "".join(labels)
+                if not text.isdigit():
+                    return
+                val = int(text)
+                if not 0 <= val <= 100000:
+                    return
                 sc = float(np.mean(scores))
-                if sc > best_sc:
-                    best, best_sc = "".join(digits), sc
-            out[seat] = int(best) if best and len(best) >= 3 else None
-            conf[seat] = best_sc if best else 0.0
+                if sc > best_by_val.get(val, (-2.0,))[0]:
+                    best_by_val[val] = (sc, text)
+
+            for cells in score_candidates(mask):
+                tops = [self.classify_top(glyph_bitmap(mask, box), "score", 5)
+                        for box in cells]
+                if any(not t for t in tops):
+                    continue
+                base_labels = [t[0][0] for t in tops]
+                base_scores = [t[0][1] for t in tops]
+                add_candidate(base_labels, base_scores)
+                # 单个数字最容易混淆（旋转后 1/7 的笔画很窄）；把每位第 2/3 候选
+                # 也作为候选交给总分约束挑选。
+                for i, t in enumerate(tops):
+                    for lab, sc in t[1:]:
+                        if lab is None or lab == base_labels[i]:
+                            continue
+                        labels = list(base_labels)
+                        scores = list(base_scores)
+                        labels[i], scores[i] = lab, sc
+                        add_candidate(labels, scores)
+            ranked = sorted(best_by_val.items(), key=lambda kv: -kv[1][0])[:16]
+            cands.append([(v, t, s) for v, (s, t) in ranked])
+            confs.append(ranked[0][1][0] if ranked else 0.0)
+
+        out = {}
+        conf = {}
+        import itertools
+        best_combo = None
+        best_obj = None
+        for combo in itertools.product(*[c or [(None, "", -2.0)] for c in cands]):
+            if any(x[0] is None for x in combo):
+                continue
+            total = sum(x[0] for x in combo)
+            avg = float(np.mean([x[2] for x in combo]))
+            # 四家分数之和 = 100000 - 场上立直棒，必为 1000 的倍数。
+            feasible = 98000 <= total <= 100000 and total % 1000 == 0
+            score = avg + (10.0 if feasible else 0.0) - abs(total - 100000) * 1e-6
+            if best_obj is None or score > best_obj:
+                best_obj, best_combo = score, combo
+        if best_combo is not None:
+            for seat, (v, _t, s) in enumerate(best_combo):
+                out[seat], conf[seat] = int(v), float(s)
+        else:
+            for seat, c in enumerate(cands):
+                if c:
+                    out[seat], conf[seat] = int(c[0][0]), float(c[0][2])
         return out, conf
 
     def read_all(self, arr):

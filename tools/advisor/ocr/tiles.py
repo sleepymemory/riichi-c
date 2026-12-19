@@ -56,8 +56,18 @@ def red_five(rgb: np.ndarray, suit: str | None = None) -> bool:
 
 
 def prepare(rgb: np.ndarray, rot: float = 0, size=(48, 64)) -> np.ndarray:
-    """裁切块 → 旋转 → 统一尺寸（H=64,W=48）uint8。"""
-    im = Image.fromarray(np.ascontiguousarray(rgb))
+    """裁切块 → 旋转 → 统一尺寸（H=64,W=48）uint8。
+
+    立直选牌界面会把手牌整体压暗（牌面白底约 135，而非平时 224），
+    直接送分类器会把 9m 读成 5m。这里按亮部白点把压暗的牌面拉回正常亮度；
+    普通牌面 p90 已 >=190，不做改动。
+    """
+    a = np.asarray(rgb)
+    if a.size:
+        hi = float(np.percentile(a.max(axis=2), 90))
+        if hi < 190.0:
+            a = np.clip(a.astype(np.float32) * (225.0 / max(hi, 1.0)), 0, 255).astype(np.uint8)
+    im = Image.fromarray(np.ascontiguousarray(a))
     if rot:
         im = im.rotate(rot, expand=True)
     if im.size != size:

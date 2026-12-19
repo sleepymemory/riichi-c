@@ -45,6 +45,7 @@ class Tracker:
         self.last_result = None
         self.last_discard_ts = None
         self._river_candidate = {}
+        self._meld_candidate = {}
 
     def _blank(self):
         return dict(me=0, bakaze="E", jikaze="E", kyoku=1, honba=0, kyotaku=0,
@@ -106,6 +107,7 @@ class Tracker:
             self._hand = None
             self._hand_candidate = None
             self._river_candidate = {}
+            self._meld_candidate = {}
             st["riichi"] = [False] * 4
             st["riichi_accepted"] = [False] * 4
             st["last_tsumo"] = None
@@ -137,8 +139,20 @@ class Tracker:
                 st["last_discard_seat"] = k
                 self.last_discard_ts = time.time()
             melds = r["melds"].get(side) or []
-            if len(melds) > len(st["melds"][k]):
+            cur_melds = st["melds"][k]
+            if len(melds) > len(cur_melds):
+                # 新副露立即显示；之后同数量改写（例如高亮动画把吃误读成碰）
+                # 需要连续两帧一致才替换。
                 st["melds"][k] = melds
+                self._meld_candidate.pop(side, None)
+            elif len(melds) == len(cur_melds) and melds and melds != cur_melds:
+                if self._meld_candidate.get(side) == melds:
+                    st["melds"][k] = melds
+                    self._meld_candidate.pop(side, None)
+                else:
+                    self._meld_candidate[side] = melds
+            elif melds == cur_melds:
+                self._meld_candidate.pop(side, None)
 
         # phase=1 只在合计 14 张时置位；有副露后纯手牌可能只有 11/8/5 张。
         total_hand = len(st["hand"]) + 3 * len(st["melds"][0])

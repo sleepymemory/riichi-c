@@ -68,10 +68,10 @@ MELD_REGION = {
     # 暗杠显示为「橙背 + 两张正面 + 橙背」；自碰/吃/杠的牌区会随副露数向左扩展，
     # 实际 x0 在 meld_slots() 里按手牌最右边界动态计算。y0=1180 也覆盖加杠上方那张。
     "self": (1950, 1180, 2586, 1510),   # 实测 f0315：吃 2109-2443；当前暗杠 1970-2440
-    "top": (300, 40, 720, 215),         # 实测 f0094：对家两个碰在左上角（旋转）
-    # TODO 本 session 没有上家/下家的副露样本，下面按对称位置猜，默认关闭以避开假阳性
-    "left": None,
-    "right": None,
+    "top": (300, 40, 1250, 260),         # 实测 f0094：对家两个碰在左上角（旋转）
+    # 实测 f05338：上家（左）副露竖排在左下角；f10832/f04125：下家（右）副露竖排在右上角。
+    "left": (0, 600, 440, 1480),
+    "right": (1960, 80, 2300, 640),
 }
 MELD_ROT = {"self": 0, "left": 90, "right": 90, "top": 180}
 
@@ -138,7 +138,7 @@ def _faces_in(img_rgb, box, min_area=900, min_side=24):
     return out
 
 
-def ankan_backs(img, group, threshold: int = 8000) -> bool:
+def ankan_backs(img, group, threshold: int = 6000) -> bool:
     """确认一组两张正面牌是不是暗杠：两侧各有一大块橙色牌背。
 
     普通吃/碰里相邻的两张牌，顶部橙条也会给出约 3000-4000 个橙像素；
@@ -219,10 +219,53 @@ def self_meld_groups(img, slots):
 def hand_slots(img):
     """返回 [(box, raised)]，按 x 从左到右；box 为牌面（不含顶边橙条）。
 
-    用牌顶橙色条定位：每张牌顶边是橙色 (r≈200,g≈125,b≈40)，摸牌抬起时顶边更高，
-    但仍在 1245..1305 的扫描带里。
+    优先按牌面连通域定位：立直选牌等界面会压暗整排手牌，牌顶橙条不再满足
+    橙色阈值，但牌面仍是低饱和浅色矩形；用牌面检测也能拿到完整 14 张。
+    检测不到时回退到原来的牌顶橙条定位。
     """
     arr = _as_arr(img)
+    if arr.ndim == 3:
+        # 手牌区固定扫描带；只收宽约 120 的完整牌面，副露的小牌框（宽约 75）
+        # 和相邻行不会混进来。取与橙条槽重叠最多的那一簇。
+        y0, y1 = 1180, 1500
+        x0, x1 = 280, 2250
+        reg = arr[y0:y1, x0:x1].astype(np.int16)
+        r, g, b = reg[..., 0], reg[..., 1], reg[..., 2]
+        mn = np.minimum(np.minimum(r, g), b)
+        mx = np.maximum(np.maximum(r, g), b)
+        mask = (mn > 95) & ((mx - mn) < 32)
+        faces = []
+        for (bx0, by0, bx1, by1, n) in _components(mask, min_area=2000):
+            bw, bh = bx1 - bx0, by1 - by0
+            if (95 <= bw <= 165 and 110 <= bh <= 245
+                    and n > 0.25 * bw * bh):
+                faces.append((x0 + int(bx0) + 2, y0 + int(by0) + 8,
+                              x0 + int(bx1) - 2, y0 + int(by0) + 8 + HAND_FACE_H))
+        if faces:
+            faces.sort(key=lambda f: f[0])
+            clusters, cur = [], [faces[0]]
+            for f in faces[1:]:
+                if f[0] - cur[-1][2] < 60:
+                    cur.append(f)
+                else:
+                    clusters.append(cur)
+                    cur = [f]
+            clusters.append(cur)
+            # 橙条槽（即使只有 2~3 个高亮槽）用来挑出手牌簇
+            r0, g0, b0 = arr[..., 0].astype(np.int16), arr[..., 1].astype(np.int16), arr[..., 2].astype(np.int16)
+            orange = (r0 > 175) & (g0 > 95) & (g0 < 210) & (b0 < 100)
+            oc = []
+            for (xa, xb) in _runs(orange[HAND_TOP_BAND[0]:HAND_TOP_BAND[1], :].max(axis=0), min_w=20):
+                if xb - xa >= 55 and 280 <= xa <= 2160:
+                    oc.append((xa + xb) / 2)
+            def score(c):
+                ov = sum(1 for cx in oc if c[0][0] - 20 <= cx <= c[-1][2] + 20)
+                return (ov, len(c))
+            cluster = max(clusters, key=score)
+            tops = sorted(f[1] for f in cluster)
+            med = tops[len(tops) // 2]
+            return [(f, f[1] < med - 30) for f in cluster]
+    # ---- 回退：牌顶橙色条定位 ----
     r = arr[..., 0].astype(np.int16)
     g = arr[..., 1].astype(np.int16)
     b = arr[..., 2].astype(np.int16)
@@ -429,8 +472,27 @@ def river_slots(img, side):
         box = arr[y0 + 6:y1 - 6, x0 + 6:x1 - 6]
         if box.size == 0:
             continue
-        m = (box.min(axis=2) > 150) & ((box.max(axis=2) - box.min(axis=2)) < 70)
+        # 牌河里的部分牌（如安全牌/立直相关提示）会显示成浅蓝底
+        # (约 138,184,216)，不能用“接近白色”判断；桌面蓝约 58,86,149。
+        m = (box.min(axis=2) > 110) & (box.max(axis=2) > 150)
         if float(m.mean()) > 0.35:
+            if side == "self":
+                # 立直选择等弹窗会盖住牌河下方格位；弹窗是深蓝底，
+                # 用格子边框的深色占比排除（正常牌河格边框约 0.02–0.11）。
+                cell = arr[y0:y1, x0:x1]
+                dark = (cell.max(axis=2) < 90) & (cell.min(axis=2) > 5)
+                border = np.ones(dark.shape, bool)
+                border[10:-10, 10:-10] = False
+                if float(dark[border].mean()) > 0.30:
+                    continue
+            if side == "left":
+                # 左家牌河格位沿 y 相隔 52，牌面高约 80，格子会压到上一张牌
+                # 的下半部。真正的牌在格子底边仍应有亮牌面；多出来的最后一个
+                # 格子底边已经是桌面（f03461/f03506/f03539 的误报）。
+                bot = arr[y1 - 12:y1 - 3, x0 + 6:x1 - 6]
+                mb = (bot.min(axis=2) > 110) & (bot.max(axis=2) > 150)
+                if bot.size == 0 or float(mb.mean()) <= 0.30:
+                    continue
             boxes.append((x0, y0, x1, y1))
     return boxes
 
@@ -442,6 +504,24 @@ def meld_slots(img, side):
         return []
     faces = _faces_in(arr, region, min_area=1200, min_side=26)
     boxes = [tuple(int(v) for v in f[:4]) for f in faces]
+    # 副露牌至少要有 45px 的可见牌面；滤掉立直条/UI 残片造成的小框。
+    # 对家副露在桌沿顶部被压扁，高度约 44（f12549 的 S 碰只测得 44/44/33）。
+    if side == "top":
+        boxes = [b for b in boxes if (b[2] - b[0]) >= 45 and (b[3] - b[1]) >= 30]
+    else:
+        boxes = [b for b in boxes if (b[2] - b[0]) >= 45 and (b[3] - b[1]) >= 45]
+    if side in ("left", "right"):
+        # 左右两家的副露牌是横置的（框宽>高）；竖置的牌背白边/手牌会被
+        # 面连通域误收，用宽高比过滤掉。
+        boxes = [b for b in boxes if (b[2] - b[0]) > (b[3] - b[1]) * 1.05]
+    if side == "left":
+        # 左家手牌少时把副露往右上推成斜线；按斜线过滤，避免把自家手牌左端
+        # （x≈300, y≥1280）或左侧按钮误当成副露。
+        def on_left_line(b):
+            cx = (b[0] + b[2]) / 2
+            cy = (b[1] + b[3]) / 2
+            return abs(cx - (640 - 0.392 * cy)) < 100
+        boxes = [b for b in boxes if on_left_line(b)]
     return sorted(boxes, key=lambda f: (f[1] if side != "self" else f[0], f[0]))
 
 
@@ -464,9 +544,59 @@ def group_melds(slots, gap: int = 26, min_size: int = 3):
     return [g for g in groups if len(g) >= min_size]
 
 
+def group_melds_vertical(slots, img=None, min_size: int = 3):
+    """左右两家的副露沿 y 轴竖排。
+
+    普通吃/碰每 3 张一组；暗杠只露 2 张正面（两侧橙背）；加杠是
+    3 张竖排 + 第 4 张横置在旁边，在画面上表现为同一 y 高度上的
+    两个正面框，据此把这一组认成 4 张，避免把 7 张分成 3+3+1。
+    """
+    if not slots:
+        return []
+    ys = sorted(slots, key=lambda b: (b[1] + b[3]) / 2)
+    groups = []
+    used = [False] * len(ys)
+
+    def cy(b):
+        return (b[1] + b[3]) / 2
+
+    # 先找横置牌造成的“同一 y 双框”，扩成 4 张的加杠组。
+    for i in range(len(ys) - 1):
+        if used[i] or used[i + 1]:
+            continue
+        if abs(cy(ys[i]) - cy(ys[i + 1])) > 28:
+            continue
+        if abs(((ys[i][0] + ys[i][2]) / 2) - ((ys[i + 1][0] + ys[i + 1][2]) / 2)) < 35:
+            continue
+        cand = [j for j in range(len(ys)) if not used[j] and j not in (i, i + 1)]
+        cand.sort(key=lambda j: abs(cy(ys[j]) - (cy(ys[i]) + cy(ys[i + 1])) / 2))
+        chosen = sorted([i, i + 1] + cand[:2])
+        groups.append([ys[j] for j in chosen])
+        for j in chosen:
+            used[j] = True
+
+    rest = [ys[j] for j in range(len(ys)) if not used[j]]
+    i = 0
+    while i < len(rest):
+        if (img is not None and i + 1 < len(rest)
+                and ankan_backs(img, [rest[i], rest[i + 1]])):
+            groups.append(rest[i:i + 2])
+            i += 2
+        elif i + 2 < len(rest):
+            groups.append(rest[i:i + 3])
+            i += 3
+        elif len(rest) - i >= min_size:
+            groups.append(rest[i:])
+            i = len(rest)
+        else:
+            break
+    groups.sort(key=lambda g: min(cy(b) for b in g))
+    return groups
+
+
 def dora_slots(img):
-    """宝牌指示牌：左上角面板里唯一一张正面朝上的牌。"""
+    """宝牌指示牌：左上角面板里正面朝上的牌（可有多杠，最多 5 张）。"""
     arr = _as_arr(img)
     faces = _faces_in(arr, DORA_REGION, min_area=2500, min_side=50)
-    faces = sorted(faces, key=lambda f: -f[4])
-    return faces[:1]
+    faces = sorted(faces, key=lambda f: f[0])
+    return faces[:5]
