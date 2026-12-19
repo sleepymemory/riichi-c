@@ -239,13 +239,22 @@ def main(argv=None) -> int:
                     mask = adv.get("mask") or []
                     call_legal = any(mask[i] for i in range(38, 45))
                     one = pick_one_action(adv, include_discard=False)
+                    # 鸣牌窗口不能只显示“过”把碰/吃遮掉：优先展示模型评分最高的
+                    # 可鸣牌动作（和了/杠/碰/吃/九种九牌），模型整体的首选（可能
+                    # 是过）保留在 model_action 里供日志核对；过仍不是可执行建议。
+                    call_actions = [(str(name), float(q)) for name, q in (adv.get("special") or [])
+                                    if str(name) != "过"]
+                    best_call = max(call_actions, key=lambda kv: kv[1]) if call_actions else None
                     legal_calls = sorted({str(name) for name, _q in (adv.get("special") or [])
                                           if str(name) in ("吃", "碰", "杠", "和了")})
                     if call_legal and one:
+                        primary = ([best_call[0], round(best_call[1], 3)]
+                                   if best_call is not None else one)
                         payload = make_payload(
                             "call", tr, frame, frame_ms, session,
-                            special=[one], warnings=warnings, extra="call window",
+                            special=[primary], warnings=warnings, extra="call window",
                             legal_calls=legal_calls)
+                        payload["model_action"] = one
                     else:
                         payload = make_payload("waiting_turn", tr, frame, frame_ms, session,
                                                warnings=warnings,
