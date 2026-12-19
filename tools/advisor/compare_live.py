@@ -128,6 +128,58 @@ def _top1(d: dict) -> tuple[str | None, float | None]:
     return name, q
 
 
+def _find_matching_row(rows: list[dict], all_ts: list[float], e: float,
+                       expect_status: str, max_gap: float) -> tuple[dict | None, float | None]:
+    """Look backwards from e for the latest row in the required display mode."""
+    j = bisect.bisect_right(all_ts, e) - 1
+    while j >= 0:
+        r = rows[j]
+        g = e - r["frame_ts"]
+        if g > max_gap:
+            return None, None
+        if r.get("status") == expect_status and r.get("action"):
+            return r, g
+        j -= 1
+    return None, None
+
+
+def estimate_live_offset(decisions: list[dict], rows: list[dict],
+                         max_gap: float) -> float:
+    """Estimate clock offset from the live log itself.
+
+    A dense 2 fps frame list makes the image-based Gaussian alignment flat, so
+    instead search for the offset that pairs the most decisions with a row in
+    the matching overlay mode (advice for self-discard, call for calls).
+    Ties prefer the smallest average display-to-decision gap, then offset near 0.
+    """
+    all_ts = [r["frame_ts"] for r in rows]
+    items = []
+    for d in decisions:
+        kind = d.get("kind")
+        if kind not in SELF_KINDS | CALL_KINDS or not d.get("abs_t"):
+            continue
+        expect = "call" if kind in CALL_KINDS else "advice"
+        items.append((float(d["abs_t"]), expect))
+    if not items or not rows:
+        return 0.0
+    best_key = None
+    best_off = 0.0
+    for k in range(-600, 601):
+        off = k / 20.0
+        matched = 0
+        gap_sum = 0.0
+        for t, expect in items:
+            r, g = _find_matching_row(rows, all_ts, t + off, expect, max_gap)
+            if r is not None and g is not None:
+                matched += 1
+                gap_sum += g
+        key = (matched, -gap_sum, -abs(off))
+        if best_key is None or key > best_key:
+            best_key = key
+            best_off = off
+    return round(best_off, 2)
+
+
 def compare(paipu_path: str, live_path: str, me: int, raw_dir: str | None,
             offset: float | None, max_gap: float) -> dict:
     doc = paipu.load(paipu_path, me, None).result()
@@ -135,11 +187,10 @@ def compare(paipu_path: str, live_path: str, me: int, raw_dir: str | None,
     rows = load_live(live_path)
     frames = raw_frames(raw_dir) if raw_dir else [(i, r["frame_ts"]) for i, r in enumerate(rows)]
 
-    if offset is not None:
-        offsets = {k: {"offset": float(offset), "score": 1.0, "n": 0}
-                   for k in {int(d["kyoku"]) for d in decisions if d.get("abs_t")}}
-    else:
-        offsets = align.estimate_offsets(decisions, frames) if frames else {}
+    if offset is None:
+        offset = estimate_live_offset(decisions, rows, max_gap)
+    offsets = {k: {"offset": float(offset), "score": 1.0, "n": 0}
+               for k in {int(d["kyoku"]) for d in decisions if d.get("abs_t")}}
 
     eng, sess = suggest.load()
     all_ts = [r["frame_ts"] for r in rows]
@@ -163,21 +214,29 @@ def compare(paipu_path: str, live_path: str, me: int, raw_dir: str | None,
         kyoku = int(d["kyoku"])
         off = float(offsets.get(kyoku, {}).get("offset", 0.0))
         e = float(d["abs_t"]) + off
+        # 决策类型必须与悬浮窗当时的模式一致：自家打牌只对齐 advice，
+        # 鸣牌窗口只对齐 call。否则会把「别家弃牌时的过/碰窗口」错配成自家打牌。
+        expect_status = "call" if kind in CALL_KINDS else "advice"
         j = bisect.bisect_right(all_ts, e) - 1
-        row = rows[j] if j >= 0 else None
-        gap = (e - row["frame_ts"]) if row is not None else None
-        if row is None or gap is None or gap > max_gap:
-            # 悬浮窗记录必须紧挨决策前；否则不拿旧建议凑数。
+        row = None
+        gap = None
+        while j >= 0:
+            r = rows[j]
+            g = e - r["frame_ts"]
+            if g > max_gap:
+                break
+            if r.get("status") == expect_status and r.get("action"):
+                row, gap = r, g
+                break
+            j -= 1
+        if row is None:
             out_rows.append({"i": i, "t": d.get("t"), "kyoku": kyoku, "kind": kind,
                              "actual": d.get("action"), "status": "no_display",
-                             "frame": row.get("frame") if row else None,
-                             "gap": round(gap, 3) if gap is not None else None})
-            stats["n_no_display"] += 1
-            continue
-        if row.get("status") not in ("advice", "call") or not row.get("action"):
-            out_rows.append({"i": i, "t": d.get("t"), "kyoku": kyoku, "kind": kind,
-                             "actual": d.get("action"), "status": f"no_display:{row.get('status')}",
-                             "frame": row.get("frame"), "gap": round(gap, 3)})
+                             "expect": expect_status,
+                             "frame": rows[bisect.bisect_right(all_ts, e) - 1].get("frame")
+                             if bisect.bisect_right(all_ts, e) - 1 >= 0 else None,
+                             "gap": round(e - all_ts[bisect.bisect_right(all_ts, e) - 1], 3)
+                             if bisect.bisect_right(all_ts, e) - 1 >= 0 else None})
             stats["n_no_display"] += 1
             continue
 
