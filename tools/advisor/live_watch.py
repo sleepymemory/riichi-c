@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -85,6 +86,15 @@ def atomic_write(path: Path, payload: dict) -> None:
         if last_exc is not None:
             raise last_exc
         raise
+
+
+def write_heartbeat(path: Path | None, **fields) -> None:
+    if path is None:
+        return
+    try:
+        atomic_write(path, {"ts": time.time(), "pid": os.getpid(), **fields})
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def summarize(st: dict, res: dict) -> dict:
@@ -158,6 +168,10 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default="", help="建议 JSON 输出路径")
     ap.add_argument("--jsonl", default="", help="额外记录 advice 的 JSONL")
     ap.add_argument("--interval", type=float, default=0.5)
+    ap.add_argument("--heartbeat", default="",
+                    help="心跳 JSON；看门狗用它判断 live_watch 是否卡死")
+    ap.add_argument("--frame-timeout", type=float, default=8.0,
+                    help="单帧识别硬超时（秒）；超时写 error 并重建 Tracker")
     ap.add_argument("--hand-model", default=None)
     ap.add_argument("--tile-model", default=None)
     ap.add_argument("--once", action="store_true")
@@ -180,6 +194,8 @@ def main(argv=None) -> int:
     last_status = None
     last_write = 0.0
     log_path = Path(a.jsonl) if a.jsonl else None
+    hb_path = (Path(a.heartbeat) if a.heartbeat
+               else out.with_name(out.stem + "_heartbeat.json"))
 
     def process(frame: Path, frame_ms, info: str = "") -> dict:
         nonlocal last_status, last_write
@@ -277,7 +293,39 @@ def main(argv=None) -> int:
         if state == "frame" and frame is not None and frame.name != last_name:
             last_name = frame.name
             last_new = time.time()
-            process(frame, frame_ms)
+            try:
+                if a.frame_timeout and a.frame_timeout > 0 and hasattr(signal, "SIGALRM"):
+                    def _on_alarm(_signum, _frame):
+                        raise TimeoutError(f"frame timeout {a.frame_timeout}s")
+                    old_handler = signal.signal(signal.SIGALRM, _on_alarm)
+                    signal.setitimer(signal.ITIMER_REAL, a.frame_timeout)
+                    try:
+                        process(frame, frame_ms)
+                    finally:
+                        signal.setitimer(signal.ITIMER_REAL, 0)
+                        signal.signal(signal.SIGALRM, old_handler)
+                else:
+                    process(frame, frame_ms)
+            except TimeoutError as exc:
+                # 硬超时：可能是识别/模型异常组合；重建 Tracker 防止半更新状态
+                # 延续到下一帧。看门狗另有心跳，用于连 signal 都进不去的死锁。
+                tr = Tracker(a.hand_model, a.tile_model)
+                payload = make_payload("error", tr, frame, frame_ms, session,
+                                       extra=f"frame timeout: {exc}")
+                atomic_write(out, payload)
+                last_write = time.time()
+                last_status = "error"
+                print(f"[live_watch] {time.strftime('%H:%M:%S')} error {payload['extra']}",
+                      flush=True)
+            except Exception as exc:  # noqa: BLE001
+                # 单帧坏图/异常不应退出进程；记录错误并继续下一帧。
+                payload = make_payload("error", tr, frame, frame_ms, session,
+                                       extra=f"{type(exc).__name__}: {exc}")
+                atomic_write(out, payload)
+                last_write = time.time()
+                last_status = "error"
+                print(f"[live_watch] {time.strftime('%H:%M:%S')} error {payload['extra']}",
+                      flush=True)
         elif state == "stopped":
             if last_status != "stopped" or time.time() - last_write > 2:
                 payload = make_payload("stopped", tr, None, None, session, extra="recorder stopped")
@@ -285,14 +333,17 @@ def main(argv=None) -> int:
                 last_status = "stopped"
                 last_write = time.time()
                 print("[live_watch] recorder stopped", flush=True)
-        elif time.time() - last_new > 3 and last_status not in ("waiting", "stopped", "waiting_turn"):
-            # 录制卡住/窗口丢失时不要在悬浮窗里保留旧建议。
+        elif time.time() - last_new > 3 and last_status != "waiting":
+            # 录制卡住/窗口丢失时不要在悬浮窗里保留旧建议；无论此前是
+            # waiting_turn 还是 advice，都要切到等待态。
             payload = make_payload("waiting", tr, None, None, session, extra="no new frame")
             atomic_write(out, payload)
             last_status = "waiting"
             last_write = time.time()
             print("[live_watch] no new frame; waiting", flush=True)
 
+        write_heartbeat(hb_path, frame=last_name, state=state, last_status=last_status,
+                        last_new=last_new)
         if a.once:
             return 0
         time.sleep(max(0.05, a.interval))

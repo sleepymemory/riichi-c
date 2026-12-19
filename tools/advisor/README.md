@@ -105,16 +105,28 @@ tools/advisor/data/<会话名>/
 只读录制帧，不注入客户端、不点击、不联网；建议由我们的 `riichi_dagger_v4` 给出。
 
 ```bash
-# 后台：读最新录制帧，识别状态，写 live_advice.json
-python3 -m tools.advisor.live_watch \
+# 后台看门狗：监督 live_watch，心跳/子进程失效会自动杀并重启
+python3 -m tools.advisor.live_guard \
   --win-dir /mnt/c/Users/Guoch/dsh_sessions/ms-YYYY-MM-DD-HHMM \
-  --out /mnt/c/Users/Guoch/dsh_sessions/live_advice.json
+  --out /mnt/c/Users/Guoch/dsh_sessions/live_advice.json \
+  --jsonl tools/advisor/data/live/advice-live.jsonl
+#（也可以直接跑 `python3 -m tools.advisor.live_watch --win-dir ... --out ...` 调试）
 
-# Windows 端置顶小窗（默认在屏幕右上角，双击关闭）
+# Windows 端：悬浮窗看门狗（窗口消失/无响应会自动重启；双击关闭写 .closed 后退出）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/advisor/live_overlay_guard.ps1 \
+  -Path 'C:\Users\Guoch\dsh_sessions\live_advice.json' ^
+  -Script 'C:\Users\Guoch\AppData\Local\Temp\live_overlay.ps1'
+# 单独调试悬浮窗：
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/advisor/live_overlay.ps1 \
   -Path 'C:\Users\Guoch\dsh_sessions\live_advice.json'
 ```
 
+- 三层看门狗：
+  1. `rec_watch.py` 每 10s 检查录制器，超过 12s 没新帧或进程消失就重启 Windows 录制；
+  2. `live_guard.py` 监督 `live_watch`：子进程退出立即重启；心跳（`live_advice_heartbeat.json`）超过 12s 没更新就杀掉重启，覆盖 OCR 长时间卡死；
+  3. `live_overlay_guard.ps1` 监督悬浮窗：窗口进程消失自动重启，连续 2 次 `Responding=False` 杀掉重启；用户双击关闭会写 `<json>.closed`，看门狗看到后退出。
+- 硬超时与组合上限：`live_watch --frame-timeout 8` 单帧超时写 `error` 并重建 Tracker；副露分组若超过 4 张、或候选组合超过 60000 组直接跳过/回退，避免组合爆炸再次把单帧拖到 20 秒。
+- 悬浮窗显示 JSON 时若时间戳超过 8s（`-StaleSec`）显示红色 `STALE - no fresh frame`，不再把旧建议当成实时建议；读取/显示异常只显示 `overlay error (retrying)`，不会让窗口退出。
 - 只在「自己合计 14 张牌（含副露）」时显示一个最终建议（合法弃牌/立直/和了等里 q 最大者）；其余时刻显示 waiting / waiting_turn。悬浮窗不再列出 top-k 备选。
 - 识别到别家牌河新增一张弃牌后的 8 秒内、自己手牌 13 张且合计合法时，会显示 `call` 窗口，只显示吃/碰/杠/过/和了中 q 最大的一个；这是视觉触发的建议，不读取游戏按钮。
 - 录制默认 250ms/帧（原来 500ms），用于覆盖摸牌/弃牌动画；手牌从 14→13 时，如果牌河或副露还没变化，先保留上一帧的 14 张手牌，避免动画过渡帧让建议消失。
@@ -122,7 +134,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/advisor/live_overl
 - 自风从桌面中央四角风标中“红色那枚=东家”反推；立直通过第一次单独 -1000 点的分数变化补标记；手牌/牌河/副露/宝牌保留赤五；摸牌会记录 `last_tsumo`。
 - 发牌时局数/本场变化会清空牌河、副露、立直和手牌缓存；新一帧重新识别。
 - 副露识别尚不完整，有副露时会带 `WARN`；可鸣牌建议在动画/遮挡导致牌河识别不到时可能不弹出。
-- `live_watch` 的日志在 `tools/advisor/data/live/live_watch.log`，建议历史可选写 `--jsonl`。
+- `live_watch` 的日志在 `tools/advisor/data/live/live_watch.log`，建议历史可选写 `--jsonl`；看门狗日志在 `tools/advisor/data/live/live_guard.log` 和 `C:\Users\Guoch\dsh_sessions\live_overlay_guard.log`。
 
 ## 自检
 

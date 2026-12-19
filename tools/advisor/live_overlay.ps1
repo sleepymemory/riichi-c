@@ -1,7 +1,8 @@
 param(
     [string]$Path = 'C:\Users\Guoch\dsh_sessions\live_advice.json',
     [int]$X = -1,
-    [int]$Y = -1
+    [int]$Y = -1,
+    [int]$StaleSec = 8
 )
 
 $ErrorActionPreference = 'Stop'
@@ -75,17 +76,48 @@ function Read-Advice {
     }
 }
 
+$form.Add_FormClosed({
+    param($s, $e)
+    try {
+        Set-Content -LiteralPath ($Path + '.closed') -Value ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    } catch { }
+})
+
 $form.Show()
 try {
     while (-not $form.IsDisposed) {
         [System.Windows.Forms.Application]::DoEvents()
+        try {
         $j = Read-Advice
+        $stale = $false
+        $age = 0
+        if ($null -ne $j -and $null -ne $j.ts) {
+            try {
+                $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$j.ts
+                if ($age -gt $StaleSec) { $stale = $true }
+            } catch { }
+        }
         if ($null -eq $j) {
             $lblBest.Text = '--'
             $lblBest.ForeColor = [System.Drawing.Color]::Gray
             $lblTop.Text = 'waiting for frame'
             $lblState.Text = ''
             $lblStatus.Text = 'no advice file'
+            $lblStatus.ForeColor = [System.Drawing.Color]::Orange
+        } elseif ($stale) {
+            $lblBest.Text = '--'
+            $lblBest.ForeColor = [System.Drawing.Color]::Gray
+            $lblTop.Text = ("stale {0}s | {1}" -f [int]$age, [string]$j.extra)
+            $st = $j.state
+            if ($st) {
+                $dora = @($st.dora) -join ','
+                $scores = @($st.scores) -join '/'
+                $lblState.Text = ("{0}{1} {2}h | dora {3} | {4} | hand {5}" -f $st.bakaze, $st.kyoku, $st.honba, $dora, $scores, $st.hand_len)
+            } else {
+                $lblState.Text = ''
+            }
+            $lblStatus.Text = 'STALE - no fresh frame'
+            $lblStatus.ForeColor = [System.Drawing.Color]::Red
         } elseif ($j.status -eq 'call' -and $j.special -and $j.special.Count -gt 0) {
             $sp = @($j.special)
             $lblBest.Text = [string]$sp[0][0]
@@ -124,6 +156,14 @@ try {
             }
             $lblStatus.Text = [string]$j.status
             $lblStatus.ForeColor = [System.Drawing.Color]::Orange
+        }
+        } catch {
+            # 任何显示/JSON 字段异常都不能让悬浮窗退出；保留窗口继续轮询。
+            $lblBest.Text = '--'
+            $lblBest.ForeColor = [System.Drawing.Color]::Gray
+            $lblTop.Text = 'overlay error (retrying)'
+            $lblStatus.Text = [string]$_.Exception.Message
+            $lblStatus.ForeColor = [System.Drawing.Color]::Red
         }
         Start-Sleep -Milliseconds 300
     }

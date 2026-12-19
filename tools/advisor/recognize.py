@@ -242,24 +242,33 @@ class Recognizer:
                 return False
 
             for g in groups:
+                # 一张副露最多 4 张；超过 4 张说明区域/分组异常，宁可跳过也不做
+                # 组合爆炸（历史上 7 张一组曾导致单帧 OCR 卡 20 秒）。
+                if not (2 <= len(g) <= 4):
+                    continue
                 ranked = [box_candidates(b) for b in g]
                 if not ranked or any(not r for r in ranked):
                     continue
                 # 先取各牌在四个朝向中的候选，再在「整组必须是一组吃/碰/杠」
                 # 的约束下解码；单张牌方向/置信度接近时不会拼出乱七八糟的牌型。
+                # 组合数也设硬上限，防止将来区域变化再次拖死实时识别。
+                combos = 1
+                for r in ranked:
+                    combos *= len(r)
                 best = None
-                for combo in itertools.product(*ranked):
-                    labels = [c[0] for c in combo]
-                    if not meld_valid(labels):
-                        continue
-                    conf = float(np.mean([c[1] for c in combo]))
-                    bases = [canon(x) for x in labels]
-                    # 候选表扩大后，凑出来的顺子明显多于刻子；用很小的先验抵消
-                    # 这种组合数偏差（顺序仍由置信度主导）。
-                    if len(set(bases)) == 1:
-                        conf += 0.03
-                    if best is None or conf > best[0]:
-                        best = (conf, labels)
+                if combos <= 60000:
+                    for combo in itertools.product(*ranked):
+                        labels = [c[0] for c in combo]
+                        if not meld_valid(labels):
+                            continue
+                        conf = float(np.mean([c[1] for c in combo]))
+                        bases = [canon(x) for x in labels]
+                        # 候选表扩大后，凑出来的顺子明显多于刻子；用很小的先验抵消
+                        # 这种组合数偏差（顺序仍由置信度主导）。
+                        if len(set(bases)) == 1:
+                            conf += 0.03
+                        if best is None or conf > best[0]:
+                            best = (conf, labels)
                 if best is None:
                     names = [r[0][0] for r in ranked]
                     probs = np.array([r[0][1] for r in ranked])

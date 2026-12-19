@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""录制看门狗：每 30s 检查 win_rec.ps1 是否在写帧，停了就重启并记录。
+"""录制看门狗：每 10s 检查 win_rec.ps1 是否在写帧，停了就重启并记录。
 
 规则：
 - 状态里出现 last=stop（录制自然结束，或 ctl stop 写入）时记录并退出，绝不重启。
@@ -89,9 +89,9 @@ def main() -> int:
             log_line(line)
             if once:
                 return 1
-            time.sleep(30)
+            time.sleep(10)
             continue
-        if procs == 0 or stale > 25:
+        if procs == 0 or stale > 12:
             if not dirv:
                 dirv = str(BASE / ("ms-" + datetime.now().strftime("%Y-%m-%d-%H%M")))
             r = ctl("start", ["-Dir", dirv, "-PeriodMs", str(PERIOD)])
@@ -100,7 +100,7 @@ def main() -> int:
         log_line(line)
         if once:
             return 0
-        time.sleep(30)
+        time.sleep(10)
 
 
 if __name__ == "__main__":
