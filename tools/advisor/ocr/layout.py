@@ -116,13 +116,24 @@ def _runs(mask1d, min_w=25):
     return out
 
 
-def _faces_in(img_rgb, box, min_area=900, min_side=24):
-    """在 box 内找白色牌面（扫描线连通域，用于副露这种位置不固定的区域）。"""
+def _faces_in(img_rgb, box, min_area=900, min_side=24, strict=False):
+    """在 box 内找白色牌面（扫描线连通域，用于副露这种位置不固定的区域）。
+
+    strict=True 使用更窄的近白阈值：可鸣牌时牌河的弃牌会放大并带绿色描边光晕，
+    普通 _bright 会把光晕并进牌面，crop 变成「牌面+光晕」，分类器容易把 6p 读成
+    5s/F。窄阈值只保留牌面本体。
+    """
     arr = _as_arr(img_rgb)
     x0, y0, x1, y1 = [int(v) for v in box]
     x0, y0 = max(0, x0), max(0, y0)
     x1, y1 = min(arr.shape[1], x1), min(arr.shape[0], y1)
-    mask = _bright(arr[y0:y1, x0:x1])
+    reg = arr[y0:y1, x0:x1]
+    if strict:
+        mn = reg.min(axis=2)
+        mx = reg.max(axis=2)
+        mask = (mn > 150) & ((mx - mn) < 45)
+    else:
+        mask = _bright(reg)
     out = []
     for (bx0, by0, bx1, by1, n) in _components(mask, min_area=min_area):
         bw, bh = bx1 - bx0, by1 - by0

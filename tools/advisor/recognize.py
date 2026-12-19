@@ -142,7 +142,8 @@ class Recognizer:
             # 用连通域找到实际牌面，按最近格位吸附取 crop；数量仍由格位决定。
             faces = []
             if side != "self":
-                for f in L._faces_in(img, L.RIVER_REGION[side], min_area=1200, min_side=20):
+                for f in L._faces_in(img, L.RIVER_REGION[side], min_area=1200, min_side=20,
+                                     strict=True):
                     b = tuple(int(v) for v in f[:4])
                     if side in ("left", "right"):
                         if b[2] - b[0] < 45 or (b[2] - b[0]) <= (b[3] - b[1]):
