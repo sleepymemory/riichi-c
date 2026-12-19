@@ -65,9 +65,9 @@ HAND_TOP_BAND = (1198, 1312)
 
 # ---------------------------------------------------------------- 副露区域
 MELD_REGION = {
-    # 暗杠显示为「橙背 + 两张正面 + 橙背」，整组从 x≈1970 开始；
-    # 旧区域从 2085 起会把左侧橙背切掉，导致只看到 2 张正面而被当成无效副露。
-    "self": (1950, 1290, 2586, 1500),   # 实测 f0315：吃 2109-2443；当前暗杠 1970-2440
+    # 暗杠显示为「橙背 + 两张正面 + 橙背」；自碰/吃/杠的牌区会随副露数向左扩展，
+    # 实际 x0 在 meld_slots() 里按手牌最右边界动态计算。y0=1180 也覆盖加杠上方那张。
+    "self": (1950, 1180, 2586, 1510),   # 实测 f0315：吃 2109-2443；当前暗杠 1970-2440
     "top": (300, 40, 720, 215),         # 实测 f0094：对家两个碰在左上角（旋转）
     # TODO 本 session 没有上家/下家的副露样本，下面按对称位置猜，默认关闭以避开假阳性
     "left": None,
@@ -136,6 +136,84 @@ def _faces_in(img_rgb, box, min_area=900, min_side=24):
             continue
         out.append((x0 + bx0, y0 + by0, x0 + bx1, y0 + by1, n))
     return out
+
+
+def ankan_backs(img, group, threshold: int = 8000) -> bool:
+    """确认一组两张正面牌是不是暗杠：两侧各有一大块橙色牌背。
+
+    普通吃/碰里相邻的两张牌，顶部橙条也会给出约 3000-4000 个橙像素；
+    真正的暗杠（两张正面+两张橙背）约 22000 个，所以阈值取 8000。
+    """
+    arr = _as_arr(img)
+    x0 = max(0, min(b[0] for b in group) - 120)
+    x1 = min(arr.shape[1], max(b[2] for b in group) + 120)
+    y0 = max(0, min(b[1] for b in group) - 30)
+    y1 = min(arr.shape[0], max(b[3] for b in group) + 30)
+    reg = arr[y0:y1, x0:x1]
+    if reg.size == 0:
+        return False
+    r = reg[..., 0].astype("int16")
+    g = reg[..., 1].astype("int16")
+    b = reg[..., 2].astype("int16")
+    orange = (r > 175) & (g > 95) & (g < 210) & (b < 100)
+    return int(orange.sum()) >= threshold
+
+
+def self_meld_region(img):
+    """自家的副露区从手牌最右边界之后开始，避免手牌少时漏掉左侧副露。"""
+    region = MELD_REGION.get("self")
+    if region is None:
+        return None
+    arr = _as_arr(img)
+    hs = hand_slots(arr)
+    x0 = int(region[0])
+    if hs:
+        right = max(b[0][2] for b in hs)
+        # 只在手牌区左移时把副露区往左扩；无副露时仍保持原左边界。
+        x0 = max(1100, min(x0, right + 120))
+    return (x0, int(region[1]), int(region[2]), int(region[3]))
+
+
+def self_meld_groups(img, slots):
+    """把自家的副露牌分成一组组（普通吃碰3张、加杠3+上方1张、暗杠2张正面）。"""
+    if not slots:
+        return []
+    arr = _as_arr(img)
+    boxes = [tuple(int(v) for v in b[:4]) for b in slots]
+    boxes.sort(key=lambda b: (b[1] + b[3]) / 2)
+    rows, cur = [], [boxes[0]]
+    for b in boxes[1:]:
+        yc = (b[1] + b[3]) / 2
+        prev = (cur[-1][1] + cur[-1][3]) / 2
+        if yc - prev > 45:
+            rows.append(cur)
+            cur = [b]
+        else:
+            cur.append(b)
+    rows.append(cur)
+    main = max(rows, key=len)
+    extras = [b for row in rows if row is not main for b in row]
+    main.sort(key=lambda b: b[0])
+    groups = []
+    i = 0
+    while i < len(main):
+        if (i + 1 < len(main)
+                and main[i + 1][0] - main[i][2] < 45
+                and ankan_backs(arr, [main[i], main[i + 1]])):
+            groups.append([main[i], main[i + 1]])
+            i += 2
+        elif i + 2 < len(main):
+            groups.append(main[i:i + 3])
+            i += 3
+        else:
+            groups.append(main[i:])
+            break
+    for e in extras:
+        ex = (e[0] + e[2]) / 2
+        g = min(groups, key=lambda gr: abs(
+            ex - (min(b[0] for b in gr) + max(b[2] for b in gr)) / 2))
+        g.append(e)
+    return [sorted(g, key=lambda b: b[0]) for g in groups]
 
 
 def hand_slots(img):
@@ -358,10 +436,10 @@ def river_slots(img, side):
 
 
 def meld_slots(img, side):
-    region = MELD_REGION.get(side)
+    arr = _as_arr(img)
+    region = self_meld_region(arr) if side == "self" else MELD_REGION.get(side)
     if region is None:
         return []
-    arr = _as_arr(img)
     faces = _faces_in(arr, region, min_area=1200, min_side=26)
     boxes = [tuple(int(v) for v in f[:4]) for f in faces]
     return sorted(boxes, key=lambda f: (f[1] if side != "self" else f[0], f[0]))

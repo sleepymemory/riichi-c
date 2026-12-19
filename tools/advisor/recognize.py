@@ -61,7 +61,7 @@ def _ankan_backs(img, group) -> bool:
     g = reg[..., 1].astype("int16")
     b = reg[..., 2].astype("int16")
     orange = (r > 175) & (g > 95) & (g < 210) & (b < 100)
-    return int(orange.sum()) >= 3000
+    return int(orange.sum()) >= 8000
 
 
 def _boxes(slots):
@@ -149,7 +149,10 @@ class Recognizer:
                 out[side] = []      # TODO 缺样本，位置未标定
                 continue
             slots = [tuple(int(v) for v in b[:4]) for b in L.meld_slots(img, side)]
-            groups = L.group_melds(slots, min_size=2 if side == "self" else 3)
+            if side == "self":
+                groups = L.self_meld_groups(img, slots)
+            else:
+                groups = L.group_melds(slots, min_size=3)
             melds = []
             for g in groups:
                 names, probs = [], []
