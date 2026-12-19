@@ -127,7 +127,25 @@ try {
             $dora = @($st.dora) -join ','
             $scores = @($st.scores) -join '/'
             $lblState.Text = ("{0}{1} {2}h | dora {3} | {4} | hand {5}" -f $st.bakaze, $st.kyoku, $st.honba, $dora, $scores, $st.hand_len)
-            $lblStatus.Text = 'CALL WINDOW (you click)'
+            $avail = ''
+            if ($j.legal_calls -and $j.legal_calls.Count -gt 0) {
+                $avail = ' | available: ' + (@($j.legal_calls) -join '/')
+            }
+            $lblStatus.Text = ('CALL WINDOW (you click)' + $avail)
+            $lblStatus.ForeColor = [System.Drawing.Color]::LightCyan
+        } elseif ($j.status -eq 'riichi') {
+            $lblBest.Text = '--'
+            $lblBest.ForeColor = [System.Drawing.Color]::Gray
+            $lblTop.Text = 'riichi declared - model paused'
+            $st = $j.state
+            if ($st) {
+                $dora = @($st.dora) -join ','
+                $scores = @($st.scores) -join '/'
+                $lblState.Text = ("{0}{1} {2}h | dora {3} | {4} | hand {5}" -f $st.bakaze, $st.kyoku, $st.honba, $dora, $scores, $st.hand_len)
+            } else {
+                $lblState.Text = ''
+            }
+            $lblStatus.Text = 'RIICHI (no model suggestions)'
             $lblStatus.ForeColor = [System.Drawing.Color]::LightCyan
         } elseif ($j.status -eq 'advice' -and $j.top -and $j.top.Count -gt 0) {
             $top = @($j.top)

@@ -64,6 +64,7 @@ def main(argv=None) -> int:
     ap.add_argument("--stale", type=float, default=12.0)
     ap.add_argument("--grace", type=float, default=12.0)
     ap.add_argument("--interval", type=float, default=1.0)
+    ap.add_argument("--live-interval", type=float, default=0.25)
     ap.add_argument("--frame-timeout", type=float, default=8.0)
     ap.add_argument("--frame-stale", type=float, default=15.0)
     a = ap.parse_args(argv)
@@ -107,7 +108,7 @@ def main(argv=None) -> int:
             sys.executable, "-m", "tools.advisor.live_watch",
             "--win-dir", str(win_dir), "--out", str(out),
             "--heartbeat", str(hb), "--frame-timeout", str(a.frame_timeout),
-            "--interval", "0.5",
+            "--interval", str(a.live_interval),
         ]
         if a.jsonl:
             cmd += ["--jsonl", a.jsonl]

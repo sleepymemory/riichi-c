@@ -249,19 +249,39 @@ class GlyphOCR:
 
         out = {}
         conf = {}
-        import itertools
+        # 16 个候选/家直接 product 是 6.5 万组合，还要每组 np.mean；
+        # 这里用 meet-in-the-middle，只查四家总分 98000/99000/100000
+        # （100000 - 场上立直棒，必为 1000 倍数）。
+        lists = [c or [(None, "", -2.0)] for c in cands]
+        pairs23 = {}
+        for a in lists[2]:
+            if a[0] is None:
+                continue
+            for b in lists[3]:
+                if b[0] is None:
+                    continue
+                v = a[0] + b[0]
+                sc = a[2] + b[2]
+                if v not in pairs23 or sc > pairs23[v][0]:
+                    pairs23[v] = (sc, (a, b))
         best_combo = None
         best_obj = None
-        for combo in itertools.product(*[c or [(None, "", -2.0)] for c in cands]):
-            if any(x[0] is None for x in combo):
+        for a in lists[0]:
+            if a[0] is None:
                 continue
-            total = sum(x[0] for x in combo)
-            avg = float(np.mean([x[2] for x in combo]))
-            # 四家分数之和 = 100000 - 场上立直棒，必为 1000 的倍数。
-            feasible = 98000 <= total <= 100000 and total % 1000 == 0
-            score = avg + (10.0 if feasible else 0.0) - abs(total - 100000) * 1e-6
-            if best_obj is None or score > best_obj:
-                best_obj, best_combo = score, combo
+            for b in lists[1]:
+                if b[0] is None:
+                    continue
+                v01 = a[0] + b[0]
+                s01 = a[2] + b[2]
+                for total in (98000, 99000, 100000):
+                    pair = pairs23.get(total - v01)
+                    if pair is None:
+                        continue
+                    score = (s01 + pair[0]) * 0.25 + 10.0 - abs(total - 100000) * 1e-6
+                    if best_obj is None or score > best_obj:
+                        best_obj = score
+                        best_combo = (a, b) + pair[1]
         if best_combo is not None:
             for seat, (v, _t, s) in enumerate(best_combo):
                 out[seat], conf[seat] = int(v), float(s)

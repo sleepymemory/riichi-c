@@ -145,7 +145,8 @@ def pick_one_action(adv: dict, include_discard: bool = True):
 
 
 def make_payload(status: str, tr: Tracker | None, frame: Path | None, frame_ms, session: str,
-                 top=None, special=None, warnings=None, extra: str = "") -> dict:
+                 top=None, special=None, warnings=None, extra: str = "",
+                 legal_calls=None) -> dict:
     res = (tr.last_result if tr is not None else None) or {}
     st = (tr.state if tr is not None and tr.state is not None else {}) or {}
     return {
@@ -157,6 +158,7 @@ def make_payload(status: str, tr: Tracker | None, frame: Path | None, frame_ms, 
         "table": bool(res.get("table")),
         "top": top or [],
         "special": special or [],
+        "legal_calls": legal_calls or [],
         "warnings": warnings or [],
         "extra": extra,
         "state": summarize(st, res) if st else {},
@@ -215,6 +217,10 @@ def main(argv=None) -> int:
         if not res.get("table"):
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra="not a table frame")
+        elif (state.get("riichi") or [False] * 4)[0]:
+            # 自己已经立直：自动摸切/后续决策不再调度模型，悬浮窗只显示状态。
+            payload = make_payload("riichi", tr, frame, frame_ms, session, warnings=warnings,
+                                   extra="riichi declared; model paused")
         elif total not in (13, 14):
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra=f"hand+meld={total}, not 13/14")
@@ -233,10 +239,13 @@ def main(argv=None) -> int:
                     mask = adv.get("mask") or []
                     call_legal = any(mask[i] for i in range(38, 45))
                     one = pick_one_action(adv, include_discard=False)
+                    legal_calls = sorted({str(name) for name, _q in (adv.get("special") or [])
+                                          if str(name) in ("吃", "碰", "杠", "和了")})
                     if call_legal and one:
                         payload = make_payload(
                             "call", tr, frame, frame_ms, session,
-                            special=[one], warnings=warnings, extra="call window")
+                            special=[one], warnings=warnings, extra="call window",
+                            legal_calls=legal_calls)
                     else:
                         payload = make_payload("waiting_turn", tr, frame, frame_ms, session,
                                                warnings=warnings,
@@ -291,6 +300,7 @@ def main(argv=None) -> int:
 
     print(f"[live_watch] watching {win_dir} -> {out}", flush=True)
     while True:
+        cycle_start = time.monotonic()
         frame, frame_ms, state = latest_frame(win_dir)
         if state == "frame" and frame is not None and frame.name != last_name:
             last_name = frame.name
@@ -348,7 +358,9 @@ def main(argv=None) -> int:
                         last_new=last_new)
         if a.once:
             return 0
-        time.sleep(max(0.05, a.interval))
+        # interval 是循环周期而不是额外 sleep：识别本身已耗时，不能识别完
+        # 再固定睡 0.5s，否则鸣牌/建议响应会被平白拖慢一倍。
+        time.sleep(max(0.05, a.interval - (time.monotonic() - cycle_start)))
 
 
 if __name__ == "__main__":
