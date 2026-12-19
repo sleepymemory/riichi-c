@@ -91,18 +91,22 @@ def game_paths(uuid):
             os.path.join(PAIPU_DIR, uuid + ".advice.json"))
 
 
-def report_path(gid):
+def report_path(gid, model="student"):
+    if model == "mortal":
+        return os.path.join(REPORT_DIR, gid + ".mortal.html")
     return os.path.join(REPORT_DIR, gid + ".html")
 
 
-def build_report(gid):
-    """生成 Mortal 复盘报告（mjai-reviewer）。返回 html 路径。"""
+def build_report(gid, model="student"):
+    """生成复盘报告（mjai-reviewer）。model=student 用学生引擎，mortal 用本地 Mortal 模型。"""
+    if model not in ("student", "mortal"):
+        raise RuntimeError("unknown model: " + str(model))
     idx = load_index()
     meta = idx.get(gid)
     if not meta:
         raise RuntimeError("unknown uuid")
     paipu = os.path.join(PAIPU_DIR, gid + ".json")
-    out = report_path(gid)
+    out = report_path(gid, model)
     with REPORT_LOCK:
         if os.path.exists(out) and os.path.getmtime(out) >= os.path.getmtime(paipu):
             return out
@@ -119,18 +123,25 @@ def build_report(gid):
         subprocess.run([sys.executable, "-m", "tools.advisor.p2tenhou", paipu,
                         "--me", str(me), "-o", tenhou],
                        cwd=PROJ, check=True, capture_output=True, timeout=120)
-        try:
-            subprocess.run([MR_BIN, "-e", "mortal", "-i", tenhou, "-a", str(me),
-                            "-o", out, "--mortal-exe", MR_ENGINE, "--mortal-cfg", MR_CFG,
-                            "--no-open"],
-                           check=True, capture_output=True, timeout=600)
-        except subprocess.CalledProcessError:
-            # 学生引擎在少数状态（赤五/杠/和牌推演）仍会与日志不一致，失败时退回 Mortal
+        if model == "mortal":
             subprocess.run([MR_BIN, "-e", "mortal", "-i", tenhou, "-a", str(me),
                             "-o", out, "--mortal-exe", os.path.join(VENDOR, "mortal_review.sh"),
                             "--mortal-cfg", os.path.join(VENDOR, "mortal_cfg.toml"),
                             "--no-open"],
-                           check=True, capture_output=True, timeout=900)
+                           check=True, capture_output=True, timeout=1200)
+        else:
+            try:
+                subprocess.run([MR_BIN, "-e", "mortal", "-i", tenhou, "-a", str(me),
+                                "-o", out, "--mortal-exe", MR_ENGINE, "--mortal-cfg", MR_CFG,
+                                "--no-open"],
+                               check=True, capture_output=True, timeout=600)
+            except subprocess.CalledProcessError:
+                # 学生引擎在少数状态（赤五/杠/和牌推演）仍会与日志不一致，失败时退回 Mortal
+                subprocess.run([MR_BIN, "-e", "mortal", "-i", tenhou, "-a", str(me),
+                                "-o", out, "--mortal-exe", os.path.join(VENDOR, "mortal_review.sh"),
+                                "--mortal-cfg", os.path.join(VENDOR, "mortal_cfg.toml"),
+                                "--no-open"],
+                               check=True, capture_output=True, timeout=900)
         return out
 
 
@@ -293,8 +304,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if u.path == "/report":
             q = parse_qs(u.query)
             gid = (q.get("uuid") or [""])[0]
+            model = (q.get("model") or ["student"])[0]
             try:
-                p = build_report(gid)
+                p = build_report(gid, model)
             except Exception as e:  # noqa: BLE001
                 self._json({"error": str(e)}, 500)
                 return
@@ -308,7 +320,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if u.path == "/api/report":
             q = parse_qs(u.query)
             gid = (q.get("uuid") or [""])[0]
-            self._json({"exists": os.path.exists(report_path(gid)) if gid else False})
+            model = (q.get("model") or ["student"])[0]
+            self._json({"exists": os.path.exists(report_path(gid, model)) if gid else False})
             return
         if u.path == "/api/import/status":
             q = parse_qs(u.query)

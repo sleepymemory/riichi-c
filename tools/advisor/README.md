@@ -83,8 +83,10 @@ tools/advisor/data/<会话名>/
 ## 复盘 / 实时建议
 
 - 网页复盘：`python3 tools/advisor/replay_web/app.py --port 8765`，打开 `http://localhost:8765`。
-  报告由 mjai-reviewer（v1.5.10）生成，学生引擎为 `vendor/student_engine.sh`；失败时回退到
-  `vendor/mortal_review.sh`（Mortal 引擎）。
+  报告由 mjai-reviewer（v1.5.10）生成，默认学生引擎为 `vendor/student_engine.sh`；失败时回退到
+  `vendor/mortal_review.sh`（Mortal 引擎）。牌谱列表提供两个入口：
+  `/report?uuid=<uuid>` 用学生模型，`/report?uuid=<uuid>&model=mortal` 用本地 Mortal 模型
+  （`build/models/model_v4_20240308_best_min.pth`），两份报告分开缓存。
 - 安装 mjai-reviewer 二进制（仓库不提交，需要 Rust/cargo）：
 
   ```bash

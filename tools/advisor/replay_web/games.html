@@ -27,6 +27,8 @@
   .row .main { flex:1; text-decoration:none; color:var(--text); }
   .row .mr { flex:0 0 auto; font-size:12px; color:#0b1a12; background:var(--gold); padding:7px 12px; border-radius:8px; text-decoration:none; font-weight:600; }
   .row .mr:hover { filter:brightness(1.1); }
+  .row .links { display:flex; flex-direction:column; gap:6px; align-items:stretch; }
+  .row .mr.alt { background:#4b6b5b; color:#f3efe2; border:1px solid #6b8f7b; }
   .row .tag b { color:var(--gold); font-weight:600; }
   .empty { color:var(--dim); font-size:13px; padding:20px 0; }
 </style>
@@ -57,7 +59,10 @@ async function load() {
           <span class="u">${r.uuid} · ${r.imported_at || ''}</span></div>
       </a>
       <div class="tag">${r.steps} 步<br>打牌 <b>${hit||0}/${n||0}</b>${call ? ' · 鸣牌 ' + hitCall + '/' + call : ''}</div>
-      <a class="mr" href="/report?uuid=${r.uuid}" target="_blank" rel="noopener">Mortal 复盘</a>
+      <div class="links">
+        <a class="mr" href="/report?uuid=${r.uuid}" target="_blank" rel="noopener">学生模型复盘</a>
+        <a class="mr alt" href="/report?uuid=${r.uuid}&model=mortal" target="_blank" rel="noopener">本地 Mortal 复盘</a>
+      </div>
     </div>`;
   }).join('');
 }
