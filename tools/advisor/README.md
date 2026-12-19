@@ -102,6 +102,29 @@ tools/advisor/data/<会话名>/
 - 牌谱导入用的抓包脚本在 `tools/advisor/win_ws3.ps1`；app 默认从 Windows
   `%TEMP%\win_ws3.ps1` 读取，新机器请先复制过去，或设置 `WS_PS1`。
 
+### 模型输入（训练 / 复盘 / 实时统一）
+
+- 训练用 Mortal 的 `libriichi.state.PlayerState.encode_obs(4, False)`。复盘（`advice.py`）、
+  学生引擎（`student_engine.py`）和实时悬浮窗（`live_watch.py`）现在都通过
+  `tools/advisor/model_state.py` 回放同一套 libriichi 状态，不再使用 C 引擎的
+  `bridge.encode_state` 作为正常路径；`suggest.suggest_state` 仅保留作旧接口兼容。
+- `advice.py` 直接回放 `paipu.mjai`；`live_model.py` 把 OCR `Tracker` 的可见状态增量重建成
+  mjai 事件再喂给 libriichi。开局从空桌开始；若中途接入但当前局无副露/立直/杠，会用可见牌河
+  合成无鸣牌历史；已有副露/立直/杠的中途局面等下一局再初始化（避免给出 OOD 建议）。
+- 已知视觉限制：单帧 OCR 看不到对手是否摸切（`tsumogiri`/`is_tedashi`），也看不到对手立直
+  宣言牌的时机；实时重建时对手弃牌按手切处理，牌河 meta/`last_tedashis` 可能与训练态有差异。
+  这是当前特征依赖视觉不可见信息导致的限制；`LiveModel.warnings` 会标记中途合成开局。
+- 实时识别到自家中途吃/碰时，OCR 有时先看到自家后续弃牌、两帧后才识别出副露；
+  `LiveModel._take_call_events` 会把这段 self 摸牌/弃牌移到鸣牌之后（弃牌改判手切），
+  避免手牌计数与训练态错位。
+- 模型所需 libriichi 来自 Mortal 的 `target/release/libriichi.so`，可用 `MORTAL_SRC` 指定
+  Mortal 仓库；找不到时会抛出 `LibriichiUnavailable`，实时建议会停留在等待/错误状态而不是
+  悄悄退回旧编码器。
+- `compare_live.py` 也改为使用 `advice.compute` 的 libriichi 建议；`embed_session.py`/`review.py` 中仍保留 C bridge 编码，
+  仅用于历史标注/编码校验，不参与训练、复盘或实时推理。
+- 单元测试：`python3 -m unittest tests.test_advisor_live_model tests.test_advisor_live_phase tests.test_advisor_paipu -v`
+  （其中 libriichi 用例在缺少 Mortal 构建时跳过）。
+
 ### 外部监视 / 实时建议
 
 只读录制帧，不注入客户端、不点击、不联网；建议由我们的 `riichi_dagger_v4` 给出。
@@ -130,14 +153,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/advisor/live_overl
 - 硬超时与组合上限：`live_watch --frame-timeout 8` 单帧超时写 `error` 并重建 Tracker；副露分组若超过 4 张、或候选组合超过 60000 组直接跳过/回退，避免组合爆炸再次把单帧拖到 20 秒。
 - 悬浮窗显示 JSON 时若时间戳超过 8s（`-StaleSec`）显示红色 `STALE - no fresh frame`，不再把旧建议当成实时建议；读取/显示异常只显示 `overlay error (retrying)`，不会让窗口退出。
 - 只在「自己合计 14 张牌（含副露）」时显示一个最终建议（合法弃牌/立直/和了等里 q 最大者）；其余时刻显示 waiting / waiting_turn。悬浮窗不再列出 top-k 备选。
-- `live.Tracker` 的 phase：普通摸牌后的 14 张是 0（C 侧允许立直/自摸和了）；只有自己刚吃/碰后直接出牌的 14 张是 1。此前把 14 张一律设成 phase=1，会导致实时悬浮窗永远不给立直/自摸和了建议。
+- `live.Tracker` 的 phase 仅保留作兼容/展示字段（14 张普通摸牌为 0，吃碰后直接出牌为 1）；实时决策已由 libriichi 的 `last_cans` 与合法动作 mask 决定，不再依赖 C 侧的 phase 规则。
 - 识别到别家牌河新增一张弃牌后的 8 秒内、自己手牌 13 张且合计合法时，会显示 `call` 窗口。窗口显示模型对「碰/吃/杠/和了/过」的首选（过也是正常建议），`legal_calls` 附带当前合法鸣牌列表（吃/碰/杠/和了），悬浮窗的 CALL WINDOW 行也会显示；这是视觉触发的建议，不读取游戏按钮。可鸣牌时牌河里的弃牌会放大并带绿色光晕，牌河牌面检测用更窄的近白阈值避免把光晕并进 crop 导致把 6p 误读成 5s/F、进而识别不到碰。
-- 自己已经立直（`state.riichi[0]`）后不再调度 `suggest_state`，JSON 状态为 `riichi`，悬浮窗显示 `RIICHI (no model suggestions)`；换局/新局重置立直标记后恢复建议。
+- 自己已经立直（`state.riichi[0]`）后不再调度模型，JSON 状态为 `riichi`，悬浮窗显示 `RIICHI (no model suggestions)`；换局/新局重置立直标记后恢复建议。
 - 录制默认 250ms/帧（原来 500ms），用于覆盖摸牌/弃牌动画；手牌从 14→13 时，如果牌河或副露还没变化，先保留上一帧的 14 张手牌，避免动画过渡帧让建议消失。
-- 实时状态的牌河修改必须连续两帧一致才采纳（避免发牌/摸牌动画里的 `8s×4`、`F×4` 假牌河永久留在状态里）。
-- 自风从桌面中央四角风标中“红色那枚=东家”反推；立直通过第一次单独 -1000 点的分数变化补标记；手牌/牌河/副露/宝牌保留赤五；摸牌会记录 `last_tsumo`。
+- 实时状态的牌河修改必须连续两帧一致才采纳（避免发牌/摸牌动画里的 `8s×4`、`F×4` 假牌河永久留在状态里）；副露变化和摸牌增加也按两帧确认，避免“手牌已减、副露/牌河尚未提交”的过渡帧把模型带偏。
+- 自风从桌面中央四角风标中“红色那枚=东家”反推；立直通过第一次单独 -1000 点的分数变化补标记；手牌/牌河/副露/宝牌保留赤五；摸牌会记录 `last_tsumo`/`hand_drawn`。
 - 发牌时局数/本场变化会清空牌河、副露、立直和手牌缓存；新一帧重新识别。
-- 副露识别尚不完整，有副露时会带 `WARN`；可鸣牌建议在动画/遮挡导致牌河识别不到时可能不弹出。
+- 副露/杠识别仍依赖 OCR 分组，可能跳变；`LiveModel` 从空桌按 mjai 事件重建（中途接入时有副露/立直/杠会等下一局），识别不到目标牌或中途接入的局会停留在等待/错误状态，不退回旧 C 编码器。
 - `live_watch` 的日志在 `tools/advisor/data/live/live_watch.log`，建议历史可选写 `--jsonl`；看门狗日志在 `tools/advisor/data/live/live_guard.log` 和 `C:\Users\Guoch\dsh_sessions\live_overlay_guard.log`。
 
 ## 自检

@@ -256,32 +256,50 @@ class Parser:
         self.events.append(ev)
         self._kyoku_starts.append({"kyoku": self.kyoku, "t": t, "chang": self.chang,
                                    "ju": self.ju, "ben": self.ben})
+        tehais = [list(h) for h in self.hands]
+        oya = self.ju
+        # mjai / libriichi 约定 start_kyoku 的每家都是 13 张，庄家的第 14 张
+        # 由随后的一条 tsumo 事件给出；雀魂牌谱的 tiles0 直接给庄家 14 张。
+        dealer_tsumo = None
+        if 0 <= oya < 4 and len(tehais[oya]) == 14:
+            dealer_tsumo = tehais[oya].pop()
         self.mjai.append({
             "type": "start_kyoku", "bakaze": BAKAZE[self.chang % 4],
             "dora_marker": self.dora[0] if self.dora else "1z",
             "kyoku": self.ju + 1, "honba": self.ben, "kyotaku": self.kyotaku,
-            "scores": list(self.scores), "tehais": [list(h) for h in self.hands],
-            "oya": self.ju,
+            "scores": list(self.scores), "tehais": tehais,
+            "oya": oya,
         })
+        if dealer_tsumo is not None:
+            self.mjai.append({"type": "tsumo", "actor": oya, "pai": dealer_tsumo})
 
-    def _update_dora(self, doras) -> None:
-        """对局的 doras 有时是完整列表、有时只给新翻的牌，按长度合并。"""
+    def _update_dora(self, doras) -> list[str]:
+        """对局的 doras 有时是完整列表、有时只给新翻的牌，按长度合并。
+
+        返回本次新增的宝牌指示牌（供 mjai 流补发 dora 事件）。
+        """
         if not doras:
-            return
+            return []
         tiles = [clean_tile(x) for x in doras if x]
         if not tiles:
-            return
+            return []
+        added: list[str] = []
         if len(tiles) > len(self.dora):
+            added = tiles[len(self.dora):]
             self.dora = tiles
         elif len(tiles) == 1 and tiles[0] != (self.dora[-1] if self.dora else None):
+            added = tiles
             self.dora = list(self.dora) + tiles
         if self.kyoku_doras:
             self.kyoku_doras[-1] = list(self.dora)
+        return added
 
     def _on_RecordDealTile(self, t: float, d: dict) -> None:
         seat = int(d.get("seat") or 0)
         tile = clean_tile(d.get("tile"))
-        self._update_dora(d.get("doras"))
+        added = self._update_dora(d.get("doras"))
+        for marker in added:
+            self.mjai.append({"type": "dora", "dora_marker": marker})
         self.hands[seat].append(tile)
         self.last_tsumo = tile
         if d.get("left_tile_count") is not None:
@@ -301,7 +319,9 @@ class Parser:
             take(self.hands[seat], tile)
         except PaipuError as e:
             self.warnings.append(f"t={t:.1f} 座{seat} 打牌: {e}")
-        self._update_dora(d.get("doras"))
+        added = self._update_dora(d.get("doras"))
+        for marker in added:
+            self.mjai.append({"type": "dora", "dora_marker": marker})
         self.rivers[seat].append(River(tile, moqie, liqi))
         if liqi and not self.riichi[seat]:
             self.riichi[seat] = True
@@ -324,7 +344,9 @@ class Parser:
         if kind is None:
             self.warnings.append(f"未知鸣牌类型 {typ} @ {t:.1f}s")
             return
-        self._update_dora(d.get("doras"))
+        added = self._update_dora(d.get("doras"))
+        for marker in added:
+            self.mjai.append({"type": "dora", "dora_marker": marker})
         tiles = [clean_tile(x) for x in (d.get("tiles") or [])]
         froms = [int(x) for x in (d.get("froms") or [])]
         target = next((f for f in froms if f != seat), -1)
@@ -386,15 +408,15 @@ class Parser:
                 self.melds[seat].append({"type": "ankan", "tiles": [tile] * 4, "from": -1})
         except PaipuError as e:
             self.warnings.append(f"t={t:.1f} 座{seat} {kind}: {e}")
-        self._update_dora(d.get("doras"))
+        added = self._update_dora(d.get("doras"))
         self.events.append(Event(t, kind, seat, tile))
         if is_kakan:
             self.mjai.append({"type": "kakan", "actor": seat, "pai": tile,
                               "consumed": [tile] * 3})
         else:
             self.mjai.append({"type": "ankan", "actor": seat, "consumed": [tile] * 4})
-        if self.dora:
-            self.mjai.append({"type": "dora", "dora_marker": self.dora[-1]})
+        for marker in added:
+            self.mjai.append({"type": "dora", "dora_marker": marker})
 
     def _on_RecordHule(self, t: float, d: dict) -> None:
         hules = d.get("hules") or []

@@ -3,7 +3,7 @@
 设计（2026-12-14）：
 - 视觉：截图 → 归一化 2586×1511 → 各区域识别（手牌/牌河/副露/宝牌/分数/局况）
 - 时态：牌面只增不减；新一局在「四家牌河同时清空」时重置
-- 状态：打包成 bridge.encode_state 可接受的 dict → C 引擎 → 建议
+- 状态：打包成实时可见状态 dict → LiveModel 重建 libriichi 事件流 → 建议
 
 用法：
   # 离线端到端校验（需要牌谱真值）
@@ -37,7 +37,7 @@ def base(t: str) -> str:
 
 
 class Tracker:
-    """单局视觉状态机。每帧调用 update()，返回可直接给 encode_state 的 dict。"""
+    """单局视觉状态机。每帧调用 update()，返回 LiveModel 可同步的可见状态 dict。"""
 
     def __init__(self, hand_model=None, tile_model=None):
         self.rec = Recognizer(hand_model, tile_model=tile_model)
@@ -46,16 +46,28 @@ class Tracker:
         self.last_discard_ts = None
         self._river_candidate = {}
         self._meld_candidate = {}
-        # phase=1 只表示「自己刚吃/碰后还没出牌」；普通摸牌后的 14 张
-        # 必须是 phase=0，否则 C 侧不会给立直/自摸和了的 mask。
+        self._hand_candidate = None
+        self._pending_drop = None
+        # phase 只保留作展示/兼容；实时模型由 LiveModel → libriichi 决定合法动作。
         self._after_call = False
+
+    @staticmethod
+    def _norm_melds(melds):
+        """副露只保留模型需要的字段；OCR 的 confidence 每帧抖动，不能参与状态比较。"""
+        out = []
+        for m in melds or []:
+            item = {"type": m.get("type"), "tiles": sorted(m.get("tiles") or [])}
+            if m.get("from") is not None:
+                item["from"] = m["from"]
+            out.append(item)
+        return out
 
     def _blank(self):
         return dict(me=0, bakaze="E", jikaze="E", kyoku=1, honba=0, kyotaku=0,
                     scores=[25000] * 4,
                     hand=[], melds=[[], [], [], []],
                     rivers=[[], [], [], []], dora=[], ura=[], wall_left=70,
-                    phase=0, last_tsumo=None, last_discard=None,
+                    phase=0, last_tsumo=None, hand_drawn=None, last_discard=None,
                     last_discard_seat=None, riichi=[False] * 4,
                     riichi_accepted=[False] * 4, doras_seen=0)
 
@@ -70,22 +82,45 @@ class Tracker:
         st = self.state
 
         # 手牌：连同副露合计 13/14 张，且连续一致或高置信才采用。
-        # 有副露时纯手牌是 10/11、7/8、4/5 张；bridge 按 3 张/副露 计总数。
+        # 有副露时纯手牌是 10/11、7/8、4/5 张；按 3 张/副露 计总数。
         # 保留赤五信息（5mr/5pr/5sr）；模型与 JSON 复盘使用同一套牌面。
         hand = sorted(t for t in r["hand"])
-        self_melds = r["melds"].get("self") or []
+        self_melds = self._norm_melds(r["melds"].get("self") or [])
         hand_total = len(hand) + 3 * len(self_melds)
         prev_total = len(st["hand"]) + 3 * len(st["melds"][0])
         self_river_grew = len(r["rivers"].get("self") or []) > len(st["rivers"][0])
+        raw_self_river = list(r["rivers"].get("self") or [])
+        # 手牌减少必须等牌河真正写进 state 后再接受；牌河新增要连续两帧
+        # 一致才提交，不能因为当前 raw OCR 看到一张新弃牌就提前接受少牌。
+        self_river_will_commit = (
+            len(raw_self_river) > len(st["rivers"][0])
+            and self._river_candidate.get("self") == raw_self_river)
         self_meld_grew = len(self_melds) > len(st["melds"][0])
+        # 副露变化同样要连续两帧一致才提交；提交前不要先接受手牌减少，
+        # 否则模型会在「手牌已经变、副露还没进 state」的一帧报手牌不一致。
+        self_meld_will_commit = (
+            self_melds != st["melds"][0]
+            and self._meld_candidate.get("self") == self_melds)
         accept = hand_total in (13, 14)
         # 同一手牌总数下，单帧的牌面误识别先不采纳；连续两帧一致才换手牌。
         # 摸牌/弃牌/副露会改变 hand_total，走事件路径立即确认。
         if accept and hand != st["hand"]:
-            if hand_total == prev_total and getattr(self, "_hand_candidate", None) != hand:
+            # 副露提交时手牌总数可能不变（例如 13 + 无副露 → 10 + 一鸣牌），
+            # 但 10 张通常是“吃/碰后再打一张”的结果；必须等那张弃牌也进入
+            # 牌河再一起接受，否则模型会看到空手牌与未发生的弃牌。
+            if (hand_total == prev_total
+                    and not (self_meld_will_commit and self_river_will_commit)
+                    and getattr(self, "_hand_candidate", None) != hand):
+                accept = False
+            # 摸牌同样可能被 OCR 误读成一帧的「多一张」。开局庄家
+            # （prev_total==0）可直接采用，其余摸牌必须连续两帧一致，
+            # 否则动画误检会永久给模型留下一张不存在的牌。
+            elif hand_total > prev_total and prev_total != 0 and self._hand_candidate != hand:
                 accept = False
         # 动画中「弃牌先离手、牌河后出现」的过渡帧会少一张；等牌河/副露事件出现再接受减牌。
-        if accept and hand_total < prev_total and not (self_river_grew or self_meld_grew):
+        if accept and hand_total < prev_total and not (self_river_will_commit or self_meld_will_commit):
+            accept = False
+        if accept and self_melds != st["melds"][0] and not self_meld_will_commit:
             accept = False
         prev_hand = list(st["hand"])
         if accept:
@@ -95,8 +130,14 @@ class Tracker:
                 added = Counter(hand) - Counter(prev_hand)
                 vals = [t for t, n in added.items() for _ in range(n)]
                 st["last_tsumo"] = vals[0] if len(vals) == 1 else None
+                # 独立保留庄家开局/摸牌识别结果；手牌降到 13 张后
+                # last_tsumo 会被清空，但重建事件时仍要知道摸到的是哪张。
+                st["hand_drawn"] = st["last_tsumo"]
+            elif hand_total == 14 and prev_total == 0:
+                st["hand_drawn"] = None
             elif hand_total <= 13:
                 st["last_tsumo"] = None
+                st["hand_drawn"] = None
         else:
             self._hand_candidate = hand if hand_total in (13, 14) else None
         self._hand = hand
@@ -114,6 +155,7 @@ class Tracker:
             st["riichi"] = [False] * 4
             st["riichi_accepted"] = [False] * 4
             st["last_tsumo"] = None
+            st["hand_drawn"] = None
             st["last_discard"] = None
             st["last_discard_seat"] = None
             self.last_discard_ts = None
@@ -145,23 +187,51 @@ class Tracker:
                 self.last_discard_ts = time.time()
                 if k == 0:
                     self_river_accepted = True
-            melds = r["melds"].get(side) or []
+            melds = self._norm_melds(r["melds"].get(side) or [])
             cur_melds = st["melds"][k]
-            if len(melds) > len(cur_melds):
-                # 新副露立即显示；之后同数量改写（例如高亮动画把吃误读成碰）
-                # 需要连续两帧一致才替换。
-                st["melds"][k] = melds
-                self._meld_candidate.pop(side, None)
-            elif melds != cur_melds:
-                # 同数量改写（吃/碰被高亮读错）或数量减少（回放画面误检的副露
-                # 残留到真实对局）都需要连续两帧一致才替换；数量减少时清空/缩小。
-                if self._meld_candidate.get(side) == melds:
+            if melds != cur_melds:
+                # 新副露、同数量改写（高亮动画把吃误读成碰）和数量减少（动画
+                # 误检）都必须连续两帧一致才提交；调用动画只持续一帧时不能
+                # 把副露写进状态，否则手牌与副露会暂时对不上。
+                # 自家副露还必须让可见手牌+副露=13/14；动画中手牌尚未减少时
+                # 先不提交，等手牌降到合法张数再一起接受。
+                if (self._meld_candidate.get(side) == melds
+                        and (k != 0 or len(st["hand"]) + 3 * len(melds) in (13, 14))):
                     st["melds"][k] = melds
                     self._meld_candidate.pop(side, None)
                 else:
                     self._meld_candidate[side] = melds
             else:
                 self._meld_candidate.pop(side, None)
+
+        # 自己手牌少了一张，但既没有新牌河也没有新副露：通常是弃牌
+        # 已离手、牌河 OCR 漏检/延迟。连续两帧同一副小手牌后，按缺少的
+        # 那张补一张自己弃牌，否则这张牌会永久留在模型手里，之后摸到
+        # 别的牌时出现 hand mismatch。
+        if (hand != st["hand"] and hand_total < prev_total
+                and self_melds == st["melds"][0]
+                and len(raw_self_river) <= len(st["rivers"][0])):
+            diff = Counter(st["hand"]) - Counter(hand)
+            missing = [t for t, n in diff.items() for _ in range(n)]
+            if len(missing) == 1:
+                if self._pending_drop and self._pending_drop.get("hand") == hand:
+                    tile = missing[0]
+                    st["rivers"][0].append(tile)
+                    st["hand"] = hand
+                    st["last_tsumo"] = None
+                    st["hand_drawn"] = None
+                    st["last_discard"] = tile
+                    st["last_discard_seat"] = 0
+                    self.last_discard_ts = time.time()
+                    self._hand_candidate = None
+                    self._pending_drop = None
+                    self._after_call = False
+                else:
+                    self._pending_drop = {"hand": hand}
+            else:
+                self._pending_drop = None
+        else:
+            self._pending_drop = None
 
         total_hand = len(st["hand"]) + 3 * len(st["melds"][0])
         if self_river_accepted or total_hand <= 13:
@@ -327,10 +397,13 @@ def main(argv=None) -> int:
         return 0
 
     tr = Tracker(a.model, a.tile_model)
-    eng = sess = None
+    live_model = None
+    sess = None
     if a.suggest:
         from tools.advisor import suggest
-        eng, sess = suggest.load()
+        from tools.advisor.live_model import LiveModel
+        live_model = LiveModel()
+        sess = suggest.load_session()
     print("live loop, Ctrl-C to stop", flush=True)
     try:
         while True:
@@ -339,9 +412,12 @@ def main(argv=None) -> int:
             if st and st["hand"]:
                 line = (f"{st['bakaze']}{st['kyoku']} {st['honba']}本场 {st['scores']} "
                         f"手牌{len(st['hand'])} 河{[len(x) for x in st['rivers']]}")
-                if a.suggest and eng is not None:
+                if a.suggest and live_model is not None:
                     try:
-                        adv = suggest.suggest_state(eng, sess, st, top=3)
+                        if not live_model.sync(st):
+                            raise RuntimeError(live_model.error or "model not synchronized")
+                        obs, mask = live_model.encode()
+                        adv = suggest.suggest_obs(sess, obs, mask, top=3)
                         line += " 建议 " + ", ".join(f"{t}({p:.2f})" for t, p in adv["top"][:3])
                     except Exception as exc:      # 状态不合法时继续跑，不中断
                         line += f" 建议失败: {type(exc).__name__}: {exc}"

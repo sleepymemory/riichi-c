@@ -32,6 +32,7 @@ if str(ROOT) not in sys.path:
 
 from tools.advisor import suggest
 from tools.advisor.live import Tracker
+from tools.advisor.live_model import LiveModel
 from tools.advisor.ocr import layout as L
 
 
@@ -109,7 +110,7 @@ def summarize(st: dict, res: dict) -> dict:
         "dora": st.get("dora"),
         "hand": st.get("hand"),
         "hand_len": len(st.get("hand") or []),
-        "melds": [[len(x) for x in m] for m in (st.get("melds") or [])],
+        "melds": [[len(m.get("tiles") or []) for m in seat] for seat in (st.get("melds") or [])],
         "rivers": [len(x) for x in (st.get("rivers") or [])],
         "wall_left": st.get("wall_left"),
         "phase": st.get("phase"),
@@ -191,7 +192,8 @@ def main(argv=None) -> int:
         out = Path(a.out) if a.out else win_dir.parent / "live_advice.json"
 
     tr = Tracker(a.hand_model, a.tile_model)
-    eng, sess = suggest.load()
+    live_model = LiveModel()
+    sess = suggest.load_session()
     session = win_dir.name if win_dir else "image"
     last_name = None
     last_new = time.time()
@@ -210,9 +212,14 @@ def main(argv=None) -> int:
         self_melds = (res.get("melds") or {}).get("self") or []
         total = len(raw_hand) + 3 * len(self_melds)
         state = tr.state or {}
+        live_model.sync(state)
         warnings = []
+        if live_model.error:
+            warnings.append(f"model sync: {live_model.error}")
+        if live_model.warnings and live_model.ready:
+            warnings.extend(dict.fromkeys(live_model.warnings[-2:]))
         if self_melds:
-            warnings.append("melds detected; toggle/kan handling is approximate")
+            warnings.append("melds detected; OCR meld changes need two consistent frames")
 
         if not res.get("table"):
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
@@ -233,11 +240,11 @@ def main(argv=None) -> int:
             if (state.get("last_discard") and last_seat not in (None, 0) and recent
                     and raw_hand == state_hand and len(self_melds) == len(state_melds)):
                 try:
-                    call_state = dict(state)
-                    call_state["phase"] = 3  # 鸣牌窗口
-                    adv = suggest.suggest_state(eng, sess, call_state, top=1)
-                    mask = adv.get("mask") or []
-                    call_legal = any(mask[i] for i in range(38, 45))
+                    if not live_model.ready:
+                        raise RuntimeError(live_model.error or "model not synchronized")
+                    obs, mask = live_model.encode()
+                    adv = suggest.suggest_obs(sess, obs, mask, top=1)
+                    call_legal = any(bool(mask[i]) for i in range(38, 45))
                     one = pick_one_action(adv, include_discard=False)
                     # 鸣牌窗口显示模型对「碰/吃/杠/和了/过」的首选；过也是正常建议，
                     # 用户需要同时看到「碰」和「过」，由模型的评分决定。
@@ -268,7 +275,10 @@ def main(argv=None) -> int:
                                        extra="hand/meld not stable yet")
             else:
                 try:
-                    adv = suggest.suggest_state(eng, sess, st, top=1)
+                    if not live_model.ready:
+                        raise RuntimeError(live_model.error or "model not synchronized")
+                    obs, mask = live_model.encode()
+                    adv = suggest.suggest_obs(sess, obs, mask, top=1)
                     one = pick_one_action(adv)
                     payload = make_payload(
                         "advice", tr, frame, frame_ms, session,
@@ -324,6 +334,7 @@ def main(argv=None) -> int:
                 # 硬超时：可能是识别/模型异常组合；重建 Tracker 防止半更新状态
                 # 延续到下一帧。看门狗另有心跳，用于连 signal 都进不去的死锁。
                 tr = Tracker(a.hand_model, a.tile_model)
+                live_model.reset()
                 payload = make_payload("error", tr, frame, frame_ms, session,
                                        extra=f"frame timeout: {exc}")
                 atomic_write(out, payload)

@@ -20,7 +20,7 @@ import json
 import os
 from pathlib import Path
 
-from tools.advisor import align, paipu, suggest
+from tools.advisor import advice, align, paipu
 
 CALL_KINDS = {"chi", "pon", "daiminkan", "ron"}
 SELF_KINDS = {"dahai", "riichi", "ankan", "kakan", "tsumo"}
@@ -92,32 +92,19 @@ def load_live(path: str | Path) -> list[dict]:
     return rows
 
 
-def _candidate_dict(adv: dict, include_discard: bool) -> dict[str, float]:
-    cands: dict[str, float] = {}
-
-    def add(name, q):
-        name = str(name)
-        q = float(q)
-        if name not in cands or q > cands[name]:
-            cands[name] = q
-
-    if include_discard:
-        for name, q in (adv.get("qmap") or {}).items():
-            add(name, q)
-    for name, q in (adv.get("special") or []):
-        add(name, q)
-    return cands
-
-
-def replay_candidates(eng, sess, d: dict) -> tuple[dict[str, float], bool]:
+def replay_candidates(advice_out: dict, i: int, d: dict) -> tuple[dict[str, float], bool]:
+    """用 libriichi 回放得到的建议（advice.compute）构造候选，与悬浮窗同口径。"""
     kind = d.get("kind")
-    st = dict(d.get("state") or {})
-    call = kind in CALL_KINDS
-    if call:
-        st["phase"] = 3
-    adv = suggest.suggest_state(eng, sess, st, top=5)
     include_discard = kind in SELF_KINDS
-    cands = _candidate_dict(adv, include_discard)
+    ad = (advice_out.get("decisions") or {}).get(str(i))
+    if not ad:
+        return {}, include_discard
+    cands: dict[str, float] = {}
+    if include_discard:
+        for name, q in ad.get("top") or []:
+            cands[str(name)] = float(q)
+    for name, q in ad.get("special") or []:
+        cands[str(name)] = float(q)
     return cands, include_discard
 
 
@@ -192,7 +179,7 @@ def compare(paipu_path: str, live_path: str, me: int, raw_dir: str | None,
     offsets = {k: {"offset": float(offset), "score": 1.0, "n": 0}
                for k in {int(d["kyoku"]) for d in decisions if d.get("abs_t")}}
 
-    eng, sess = suggest.load()
+    adv_out = advice.compute(str(paipu_path), me, top=5)
     all_ts = [r["frame_ts"] for r in rows]
     out_rows: list[dict] = []
     stats = {
@@ -241,7 +228,7 @@ def compare(paipu_path: str, live_path: str, me: int, raw_dir: str | None,
             continue
 
         try:
-            cands, include_discard = replay_candidates(eng, sess, d)
+            cands, include_discard = replay_candidates(adv_out, i, d)
         except Exception as exc:  # noqa: BLE001
             out_rows.append({"i": i, "t": d.get("t"), "kyoku": kyoku, "kind": kind,
                              "actual": d.get("action"), "status": "replay_error",

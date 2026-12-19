@@ -295,7 +295,9 @@ class Recognizer:
                 # 否则会被当成「只有 2 张的残缺副露」丢掉，整套手牌会少算 2 张。
                 if len(names) == 2:
                     if canon(names[0]) == canon(names[1]) and _ankan_backs(img, g):
-                        return {"type": "ankan" if side == "self" else "kan",
+                        # 暗杠在别家也只露出两张正面 + 两侧橙背；不要把它
+                        # 当成 4 张正面的大明杠（否则实时模型会错误补摸牌）。
+                        return {"type": "ankan",
                                 "tiles": [names[0]] * 4,
                                 "confidence": round(float(probs.mean()), 3)}
                     return None

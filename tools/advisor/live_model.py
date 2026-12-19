@@ -1,0 +1,742 @@
+"""OCR/Tracker 状态 → libriichi 事件 → 与训练一致的 obs/mask。
+
+训练（``train/data.py``）用 Mortal 的 libriichi 增量 PlayerState；复盘与
+悬浮窗此前用 C bridge，特征并不等价。这里把实时 OCR 的可见状态重建为
+mjai 事件流：
+
+* 开局从无牌河、无副露的状态开始；
+* 中途接入且没有副露/立直/Kan 时，用可见牌河合成一段无鸣牌历史；
+* 之后每帧根据手牌/牌河/副露/宝牌/立直变化增量补发事件。
+
+无法从单帧可靠恢复的历史（例如已经鸣牌的中途局面、对手是否摸切）会在
+``warnings`` 中说明。调用方在 ``ready`` 为假时应显示等待，而不是继续用
+旧编码器给出看似正常、实际 OOD 的建议。
+"""
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any
+
+import numpy as np
+
+from tools.advisor.model_state import ModelState
+
+SIDES = ("self", "right", "top", "left")
+AKA = {"5mr": "5m", "5pr": "5p", "5sr": "5s"}
+JIKAZE_IDX = {"E": 0, "S": 1, "W": 2, "N": 3}
+TILE_NAMES = (
+    [f"{n}m" for n in range(1, 10)]
+    + [f"{n}p" for n in range(1, 10)]
+    + [f"{n}s" for n in range(1, 10)]
+    + list("ESWNPFC")
+)
+
+
+class LiveModelError(RuntimeError):
+    """实时状态无法安全地映射成 libriichi 事件。"""
+
+
+def base(tile: str) -> str:
+    return AKA.get(str(tile), str(tile))
+
+
+def _river_tiles(seq) -> list[str]:
+    out = []
+    for r in seq or []:
+        if isinstance(r, dict):
+            out.append(str(r.get("tile", "")))
+        else:
+            out.append(str(r))
+    return out
+
+
+def _meld_group(m) -> tuple[str, tuple[str, ...]]:
+    if isinstance(m, dict):
+        kind = str(m.get("type") or "")
+        tiles = tuple(str(t) for t in (m.get("tiles") or []))
+    else:
+        kind = ""
+        tiles = tuple(str(t) for t in (m or []))
+    return kind, tiles
+
+
+def _meld_list(seq) -> list[tuple[str, tuple[str, ...]]]:
+    return [_meld_group(m) for m in (seq or [])]
+
+
+def _snapshot(st: dict[str, Any]) -> dict[str, Any]:
+    """只保留重建事件需要的字段，避免持有 Tracker 的可变 state。"""
+    rivers = [_river_tiles(st.get("rivers", [None] * 4)[i]) if i < len(st.get("rivers") or []) else []
+              for i in range(4)]
+    melds = [_meld_list((st.get("melds") or [None] * 4)[i]) if i < len(st.get("melds") or []) else []
+             for i in range(4)]
+    return {
+        "bakaze": st.get("bakaze"),
+        "jikaze": st.get("jikaze"),
+        "kyoku": st.get("kyoku"),
+        "honba": st.get("honba"),
+        "kyotaku": st.get("kyotaku"),
+        "wall_left": st.get("wall_left"),
+        "scores": list(st.get("scores") or []),
+        "dora": list(st.get("dora") or []),
+        "riichi": list(st.get("riichi") or [False] * 4),
+        "riichi_accepted": list(st.get("riichi_accepted") or [False] * 4),
+        "hand": list(st.get("hand") or []),
+        "rivers": rivers,
+        "melds": melds,
+        "last_tsumo": st.get("last_tsumo"),
+        "hand_drawn": st.get("hand_drawn"),
+        "last_discard": st.get("last_discard"),
+        "last_discard_seat": st.get("last_discard_seat"),
+    }
+
+
+def _ps_counts(ps) -> Counter:
+    return Counter({TILE_NAMES[i]: int(n) for i, n in enumerate(ps.tehai) if n})
+
+
+def _need_counts(hand: list[str], prev: list[str], consumed: list[str]) -> Counter:
+    """当前手牌 + 被消耗牌 - 上一手牌 = 这期间摸到的牌。"""
+    return (Counter(base(t) for t in hand)
+            + Counter(base(t) for t in consumed)
+            - Counter(base(t) for t in prev))
+
+
+def _is_red(tile: str) -> bool:
+    return str(tile) != base(tile)
+
+
+def _red_count(tiles) -> int:
+    return sum(1 for t in (tiles or []) if _is_red(str(t)))
+
+
+def _pick_actual(base_name: str, candidates, want_red: bool | None = None) -> str:
+    for t in candidates or []:
+        if base(t) == base_name and (want_red is None or _is_red(t) == want_red):
+            return str(t)
+    for t in candidates or []:
+        if base(t) == base_name:
+            return str(t)
+    return base_name
+
+
+class LiveModel:
+    """把 ``live.Tracker`` 的状态同步到 libriichi PlayerState。"""
+
+    def __init__(self, me: int = 0, version: int = 4):
+        self.me = int(me)
+        self.version = int(version)
+        self.model: ModelState | None = None
+        self.events: list[dict[str, Any]] = []
+        self.prev: dict[str, Any] | None = None
+        self.round_key: tuple | None = None
+        self.ready = False
+        self.error: str | None = None
+        self.warnings: list[str] = []
+        self._riichi_done = [False] * 4
+        self._no_draw = [False] * 4
+
+    # --------------------------------------------------------------- lifecycle
+    def reset(self) -> None:
+        self.model = None
+        self.events = []
+        self.prev = None
+        self.ready = False
+        self.error = None
+        self.warnings = []
+        self._riichi_done = [False] * 4
+        self._no_draw = [False] * 4
+
+    def _emit(self, model: ModelState | None, events: list[dict[str, Any]],
+              event: dict[str, Any]) -> ModelState:
+        if model is None:
+            model = ModelState(self.me, self.version)
+        model.update(event)
+        events.append(event)
+        return model
+
+    def _round_key_of(self, st: dict[str, Any]):
+        return (st.get("bakaze"), st.get("kyoku"), st.get("honba"))
+
+    @staticmethod
+    def _empty_round(st: dict[str, Any]) -> bool:
+        return (not st.get("hand")
+                and all(not _river_tiles(x) for x in (st.get("rivers") or []))
+                and all(not (x or []) for x in (st.get("melds") or [])))
+
+    def _changed(self, st: dict[str, Any], cur: dict[str, Any]) -> bool:
+        old = self.prev or {}
+        if cur["hand"] != old.get("hand"):
+            return True
+        if cur["rivers"] != old.get("rivers"):
+            return True
+        if cur["melds"] != old.get("melds"):
+            return True
+        if cur["riichi"] != old.get("riichi"):
+            return True
+        if cur["dora"] != old.get("dora"):
+            return True
+        return False
+
+    # ------------------------------------------------------------------- sync
+    def sync(self, st: dict[str, Any]) -> bool:
+        """同步一帧 Tracker 状态；成功返回 True。"""
+        self.error = None
+        if not st:
+            return self.ready
+        try:
+            key = self._round_key_of(st)
+            if self.model is not None and (key != self.round_key or self._empty_round(st)):
+                self.reset()
+            if self.model is None or not self.ready:
+                self.round_key = key
+                if self._try_start(st):
+                    self.prev = _snapshot(st)
+                    self.ready = True
+                    return True
+                return False
+
+            cur = _snapshot(st)
+            if self._changed(st, cur):
+                self._sync_incremental(st, cur)
+                self._check_hand(cur)
+            self.prev = cur
+            return True
+        except Exception as exc:  # noqa: BLE001
+            err = f"{type(exc).__name__}: {exc}"
+            # 丢掉这次不完整的事件序列；下一帧会尝试从当前可见状态重新开始。
+            self.reset()
+            self.error = err
+            self.round_key = self._round_key_of(st)
+            return False
+
+    def encode(self):
+        if not self.ready or self.model is None:
+            raise LiveModelError(self.error or "live model is not synchronized yet")
+        obs, mask = self.model.encode()
+        self._fix_rank(obs)
+        return obs, mask
+
+    def _fix_rank(self, obs):
+        """按训练时 libriichi 的绝对座位顺序计算并列名次。
+
+        实时只知自家相对座位和当前 `kyoku/jikaze`。牌谱中座位 0 是第一局
+        的庄家，之后逐局轮转，所以 ``oya_abs = (kyoku - 1) % 4``、``self_abs = (oya_abs + jikaze) % 4``。
+        libriichi 的 ``get_rank`` 会把相对分数旋转回绝对座位后稳定排序；直接用
+        ``player_id=0`` 编码时并列名次会按相对座位排，与训练输入不同。
+        """
+        st = self.prev or {}
+        try:
+            kyoku = int(st.get("kyoku") or 1)
+            wind = JIKAZE_IDX[st.get("jikaze")]
+            scores_rel = [int(x) for x in st.get("scores") or []]
+        except (KeyError, TypeError, ValueError):
+            return
+        if len(scores_rel) != 4:
+            return
+        oya_abs = (kyoku - 1) % 4
+        self_abs = (oya_abs + wind) % 4
+        abs_scores = [0] * 4
+        for rel, score in enumerate(scores_rel):
+            abs_scores[(self_abs + rel) % 4] = score
+        order = sorted(range(4), key=lambda i: -abs_scores[i])
+        rank = order.index(self_abs)
+        obs[15:19] = 0.0
+        obs[15 + rank] = 1.0
+
+    # ---------------------------------------------------------------- start-up
+    def _try_start(self, st: dict[str, Any]) -> bool:
+        if not (st.get("jikaze") in JIKAZE_IDX and st.get("bakaze") in JIKAZE_IDX):
+            return False
+        hand = list(st.get("hand") or [])
+        if len(hand) not in (13, 14):
+            return False
+        if any(st.get("melds") or []):
+            return False
+        if any(st.get("riichi") or []):
+            return False
+        if not st.get("dora"):
+            return False
+        if len(st.get("scores") or []) != 4:
+            return False
+        rivers = [_river_tiles(x) for x in (st.get("rivers") or [])]
+        if len(rivers) != 4:
+            return False
+        if self._clean_start(st, hand, rivers):
+            return True
+        if self._synthetic_start(st, hand, rivers):
+            return True
+        return False
+
+    def _start_event(self, st: dict[str, Any], hand13: list[str]) -> dict[str, Any]:
+        idx = JIKAZE_IDX[st["jikaze"]]
+        oya = (4 - idx) % 4
+        return {
+            "type": "start_kyoku",
+            "bakaze": st["bakaze"],
+            "dora_marker": st["dora"][0],
+            "kyoku": st.get("kyoku") or 1,
+            "honba": st.get("honba") or 0,
+            "kyotaku": st.get("kyotaku") or 0,
+            "scores": [int(x) for x in st["scores"]],
+            "tehais": [list(hand13) if p == 0 else ["?"] * 13 for p in range(4)],
+            "oya": oya,
+        }, oya
+
+    def _drawn_for_start(self, st: dict[str, Any], hand: list[str]) -> str:
+        for cand in (st.get("hand_drawn"), st.get("last_tsumo")):
+            if cand and base(str(cand)) in {base(t) for t in hand} and str(cand) in hand:
+                return str(cand)
+        return hand[-1]
+
+    def _clean_start(self, st, hand, rivers) -> bool:
+        if any(rivers):
+            return False
+        drawn = None
+        if len(hand) == 14:
+            # 庄家开局直接 14 张；非庄家 14 张而没有牌河通常是 Tracker 还没
+            # 接受庄家的第一张弃牌，等它出现后走 synthetic 初始化。
+            if st.get("jikaze") != "E":
+                return False
+            drawn = self._drawn_for_start(st, hand)
+        hand13 = list(hand)
+        if drawn is not None:
+            hand13.remove(drawn)
+        if len(hand13) != 13:
+            return False
+        start, _ = self._start_event(st, hand13)
+        events: list[dict[str, Any]] = []
+        model = self._emit(None, events, start)
+        if drawn is not None:
+            model = self._emit(model, events, {"type": "tsumo", "actor": 0, "pai": drawn})
+        self.model, self.events = model, events
+        self._riichi_done = [False] * 4
+        self._no_draw = [False] * 4
+        return True
+
+    def _synthetic_start(self, st, hand, rivers) -> bool:
+        if len(st.get("dora") or []) != 1:
+            return False
+        if not any(rivers):
+            return False
+        drawn = None
+        if len(hand) == 14:
+            drawn = self._drawn_for_start(st, hand)
+        hand13 = list(hand)
+        if drawn is not None:
+            hand13.remove(drawn)
+        if len(hand13) != 13:
+            return False
+        start, oya = self._start_event(st, hand13)
+        events: list[dict[str, Any]] = []
+        model = self._emit(None, events, start)
+        order = [(oya + k) % 4 for k in range(4)]
+        max_len = max(len(x) for x in rivers)
+        for i in range(max_len):
+            for p in order:
+                if len(rivers[p]) <= i:
+                    continue
+                tile = rivers[p][i]
+                if p == 0:
+                    model = self._emit(model, events,
+                                       {"type": "tsumo", "actor": 0, "pai": tile})
+                    model = self._emit(model, events,
+                                       {"type": "dahai", "actor": 0, "pai": tile,
+                                        "tsumogiri": True})
+                else:
+                    model = self._emit(model, events,
+                                       {"type": "tsumo", "actor": p, "pai": "?"})
+                    model = self._emit(model, events,
+                                       {"type": "dahai", "actor": p, "pai": tile,
+                                        "tsumogiri": False})
+        if drawn is not None:
+            model = self._emit(model, events, {"type": "tsumo", "actor": 0, "pai": drawn})
+        self.model, self.events = model, events
+        self._riichi_done = [False] * 4
+        self._no_draw = [False] * 4
+        self.warnings.append("mid-hand synthetic start without calls/riichi/kan")
+        return True
+
+    # -------------------------------------------------------------- incremental
+    def _sync_incremental(self, st: dict[str, Any], cur: dict[str, Any]) -> None:
+        old = self.prev or {}
+        model = self.model
+        events = self.events
+        assert model is not None
+        prev_hand = list(old.get("hand") or [])
+        cur_hand = list(cur["hand"])
+        # 先处理新副露；若是自家在吃/碰/暗杠/加杠，可能要先补一张摸牌。
+        model = self._process_melds(st, old, cur, prev_hand, cur_hand)
+        # 新宝牌（从 Kan 产生）。在弃牌/岭上摸牌之前发，确保弃牌的 dora 标记正确。
+        old_dora = list(old.get("dora") or [])
+        for marker in cur["dora"][len(old_dora):]:
+            model = self._emit(model, events, {"type": "dora", "dora_marker": marker})
+        # 新牌河；按巡目/座位顺序处理，通常每次只有一张。自摸后立刻弃牌
+        # （两帧之间）的情况在这里反推摸牌。
+        model = self._process_rivers(st, old, cur, model, events)
+        # 牌河之后仍有一张未弃的自家摸牌：普通摸牌或岭上牌。
+        model = self._sync_self_draw(st, cur, model, events, allow_discard=True)
+        self.model, self.events = model, events
+        # 立直：需要把 Reach 插到宣言牌之前；事后重建事件序列。
+        self._sync_riichi(st, cur)
+
+    def _process_melds(self, st, old, cur, prev_hand, cur_hand):
+        model = self.model
+        events = self.events
+        assert model is not None
+        for p in range(4):
+            old_m = old.get("melds", [[], [], [], []])[p]
+            new_m = cur["melds"][p]
+            if len(new_m) < len(old_m):
+                raise LiveModelError(f"meld count shrank for {SIDES[p]}")
+            # 同数量的 pon→4 张是加杠。
+            for j in range(min(len(old_m), len(new_m))):
+                ok, ot = old_m[j]
+                nk, nt = new_m[j]
+                if (ot and nt and len(ot) == 3 and len(nt) == 4
+                        and len({base(x) for x in nt}) == 1):
+                    added = nt[0]
+                    if len(ot) > 0 and len(nt) > len(ot):
+                        # 找到新增的那一张（通常是 meld 末尾）；按多重集取差。
+                        diff = Counter(base(x) for x in nt) - Counter(base(x) for x in ot)
+                        if diff:
+                            added = next(t for t in nt if base(t) in diff)
+                    if p == 0:
+                        model = self._maybe_self_draw_before_meld(
+                            st, prev_hand, cur_hand, [added], model, events)
+                    model = self._emit(model, events,
+                                       {"type": "kakan", "actor": p, "pai": added,
+                                        "consumed": list(ot)})
+                    self._no_draw[p] = False
+            # 新增副露
+            for kind, tiles in new_m[len(old_m):]:
+                model = self._process_new_meld(
+                    st, cur, p, kind, list(tiles), prev_hand, cur_hand, model, events)
+        return model
+
+    def _ps_red_count(self, model=None) -> int:
+        m = model or self.model
+        assert m is not None
+        return sum(1 for x in m.ps.akas_in_hand if x)
+
+    def _draw_actual(self, base_name: str, candidates, red_delta: int) -> str:
+        """选真实摸到的牌；赤牌颜色必须由前后手牌差确定。
+
+        OCR 只看到当前手牌和打出的牌，若 5 和赤 5 同时在手里，按牌种猜可能
+        猜错，导致 libriichi 手牌中赤牌数量与真实不符（红五打牌 mask 不同）。
+        """
+        if red_delta not in (0, 1):
+            raise LiveModelError(f"red-five delta is {red_delta} for draw {base_name}")
+        want_red = bool(red_delta) if base_name in ("5m", "5p", "5s") else None
+        return _pick_actual(base_name, candidates, want_red)
+
+    def _maybe_self_draw_before_meld(self, st, prev_hand, cur_hand, consumed,
+                                     model, events):
+        need = _need_counts(cur_hand, prev_hand, consumed)
+        n = sum(need.values())
+        if n == 0:
+            return model
+        if n != 1 or any(v < 0 for v in need.values()):
+            raise LiveModelError(f"self meld hand delta is not one draw: {dict(need)}")
+        xb = next(k for k, v in need.items() if v)
+        candidates = cur_hand + consumed
+        red_delta = (_red_count(candidates) - self._ps_red_count(model))
+        x = self._draw_actual(xb, candidates, red_delta)
+        model = self._emit(model, events, {"type": "tsumo", "actor": 0, "pai": x})
+        return model
+
+    def _called_tile(self, st, cur, actor, target, meld_tiles):
+        bases = {base(t) for t in meld_tiles}
+        candidates = []
+        # Tracker 的 last_discard 在鸣牌后仍指向被鸣的那张；优先用它。
+        if st.get("last_discard_seat") == target and st.get("last_discard"):
+            candidates.append(str(st["last_discard"]))
+        # 牌河只增不减，被鸣的牌留在 target 的河里；取最后一张匹配牌。
+        for tile in reversed(cur["rivers"][target]):
+            candidates.append(tile)
+            break
+        for tile in reversed(cur["rivers"][target]):
+            if base(tile) in bases:
+                candidates.append(tile)
+                break
+        for c in candidates:
+            if base(c) in bases:
+                return c
+        raise LiveModelError(f"cannot determine called tile for {SIDES[actor]} from {SIDES[target]}: {candidates}")
+
+    def _consumed_for_self(self, prev_hand, meld_tiles, called):
+        """从上一手牌中选出真实的 consumed 牌（含赤牌），保持手牌计数。"""
+        rest = list(meld_tiles)
+        if called is not None:
+            try:
+                rest.remove(called)
+            except ValueError:
+                for i, t in enumerate(rest):
+                    if base(t) == base(called):
+                        rest.pop(i)
+                        break
+                else:
+                    raise LiveModelError(f"called {called} not in meld {meld_tiles}")
+        avail = list(prev_hand)
+        out = []
+        for want in rest:
+            chosen = None
+            for i, t in enumerate(avail):
+                if t == want:
+                    chosen = avail.pop(i)
+                    break
+            if chosen is None:
+                for i, t in enumerate(avail):
+                    if base(t) == base(want):
+                        chosen = avail.pop(i)
+                        break
+            if chosen is None:
+                chosen = want
+            out.append(chosen)
+        return out
+
+    def _find_call_target(self, st, cur, actor, kind, tiles):
+        if kind == "chi":
+            return (actor + 3) % 4
+        bases = {base(t) for t in tiles}
+        seat = st.get("last_discard_seat")
+        candidates = []
+        if seat in (0, 1, 2, 3) and seat != actor:
+            candidates.append(int(seat))
+        for p in range(4):
+            if p != actor and p not in candidates:
+                candidates.append(p)
+        for target in candidates:
+            river = cur["rivers"][target]
+            if river and base(river[-1]) in bases:
+                return target
+            if (target == seat and st.get("last_discard")
+                    and base(str(st["last_discard"])) in bases):
+                return target
+        if candidates:
+            return candidates[0]
+        raise LiveModelError(f"cannot find target for {SIDES[actor]} {kind}")
+
+    def _take_call_events(self, actor, target, events):
+        """OCR 发现自家中途鸣牌常晚于自己随后打出的牌。
+
+        例：实际上先 chi 左家的 7m、再打出 2m，但 OCR 先看到 self 河里的
+        2m（甚至误判成摸切），两帧后才识别出 chi。若事件流中在 target 的
+        被鸣弃牌之后只剩下 self 的 tsumo/dahai，把它们整体移到鸣牌之后。
+        返回被移除的 self 事件列表；不满足条件时返回 None。
+        """
+        if actor != 0 or not events:
+            return None
+        if events[-1].get("type") != "dahai" or int(events[-1].get("actor", -1)) != 0:
+            return None
+        ti = None
+        for i in range(len(events) - 2, -1, -1):
+            e = events[i]
+            if e.get("type") == "dahai" and int(e.get("actor", -1)) == target:
+                ti = i
+                break
+        if ti is None:
+            return None
+        tail = events[ti + 1:]
+        # 允许 self 的一次摸牌（可能只是错误推断的摸切）+ 最后一张弃牌。
+        if len(tail) == 1 and tail[0].get("type") == "dahai":
+            pass
+        elif (len(tail) == 2 and tail[0].get("type") == "tsumo"
+              and int(tail[0].get("actor", -1)) == 0):
+            pass
+        else:
+            return None
+        if any(int(e.get("actor", -1)) != 0
+               for e in tail if e.get("type") != "dora"):
+            return None
+        del events[ti + 1:]
+        return tail
+
+    def _process_new_meld(self, st, cur, actor, kind, tiles, prev_hand, cur_hand,
+                          model, events):
+        if not tiles:
+            raise LiveModelError("empty meld")
+        all_same = len({base(t) for t in tiles}) == 1
+        if kind == "ankan" or (kind == "" and len(tiles) == 4 and all_same):
+            # 暗杠：四张全部进入副露；若自家在暗杠前摸了牌，先补 tsumo。
+            consumed = list(tiles)
+            if actor == 0:
+                model = self._maybe_self_draw_before_meld(
+                    st, prev_hand, cur_hand, consumed, model, events)
+            model = self._emit(model, events,
+                               {"type": "ankan", "actor": actor,
+                                "consumed": consumed[:4]})
+            self._no_draw[actor] = False
+            return model
+        if kind == "kan" or (len(tiles) == 4 and all_same):
+            kind = "daiminkan"
+        if kind == "chi":
+            target = (actor + 3) % 4
+            pai = self._called_tile(st, cur, actor, target, tiles)
+            consumed = (self._consumed_for_self(prev_hand, tiles, pai)
+                        if actor == 0 else _remove_one(tiles, pai))
+            tail = self._take_call_events(actor, target, events)
+            if tail is not None:
+                model = self._replay(events)
+            model = self._emit(model, events,
+                               {"type": "chi", "actor": actor, "target": target,
+                                "pai": pai, "consumed": consumed})
+            if tail is not None:
+                # 吃/碰后没有摸牌；最后那张是鸣牌后的弃牌，必为手切。
+                discard = dict(tail[-1])
+                discard["tsumogiri"] = False
+                model = self._emit(model, events, discard)
+            self._no_draw[actor] = actor != 0
+            return model
+        if kind in ("pon", "daiminkan") or len(tiles) == 3:
+            kind = "pon" if kind in ("", None) else kind
+            target = self._find_call_target(st, cur, actor, kind, tiles)
+            pai = self._called_tile(st, cur, actor, target, tiles)
+            consumed = (self._consumed_for_self(prev_hand, tiles, pai)
+                        if actor == 0 else _remove_one(tiles, pai))
+            tail = self._take_call_events(actor, target, events)
+            if tail is not None:
+                model = self._replay(events)
+            model = self._emit(model, events,
+                               {"type": kind, "actor": actor, "target": target,
+                                "pai": pai, "consumed": consumed})
+            if tail is not None:
+                if kind == "daiminkan":
+                    # 大明杠后还有岭上摸牌与弃牌，保留原来的摸牌事件。
+                    for e in tail:
+                        model = self._emit(model, events, dict(e))
+                else:
+                    discard = dict(tail[-1])
+                    discard["tsumogiri"] = False
+                    model = self._emit(model, events, discard)
+            # 吃/碰后必须直接弃牌；大明杠后要先摸岭上牌。
+            self._no_draw[actor] = (actor != 0 and kind in ("chi", "pon"))
+            return model
+        raise LiveModelError(f"unsupported meld {kind} {tiles}")
+
+    def _self_draw_delta(self, cur, model) -> tuple[Counter, list[str]]:
+        hand = list(cur["hand"])
+        need = (Counter(base(t) for t in hand) - _ps_counts(model.ps))
+        return need, hand
+
+    def _sync_self_draw(self, st, cur, model, events, allow_discard: bool):
+        need, hand = self._self_draw_delta(cur, model)
+        n = sum(need.values())
+        if n == 0:
+            return model
+        if any(v < 0 for v in need.values()) or n != 1:
+            raise LiveModelError(f"self hand delta: {dict(need)}")
+        # 手牌比模型多一张，说明这期间有一次自家摸牌（普通/岭上）。
+        xb = next(k for k, v in need.items() if v)
+        red_delta = _red_count(hand) - self._ps_red_count(model)
+        x = self._draw_actual(xb, hand, red_delta)
+        model = self._emit(model, events, {"type": "tsumo", "actor": 0, "pai": x})
+        return model
+
+    def _process_rivers(self, st, old, cur, model, events):
+        order = self._turn_order(st)
+        entries = []
+        for p in range(4):
+            old_r = old.get("rivers", [[], [], [], []])[p]
+            new_r = cur["rivers"][p]
+            if len(new_r) < len(old_r):
+                raise LiveModelError(f"river shrank for {SIDES[p]}")
+            for i, tile in enumerate(new_r[len(old_r):], start=len(old_r)):
+                entries.append((i, order.get(p, p), p, tile))
+        entries.sort()
+        for idx, _ord, p, tile in entries:
+            if p == 0:
+                # 用牌数判断是否还缺一张摸牌，而不是 last_cans.can_discard：
+                # 杠后的 Dora、对手动作等 announce 事件会把 last_cans 清零，
+                # 但自家仍持有刚摸的牌，下一步是直接弃牌而不是再摸一张。
+                hand = list(cur["hand"])
+                before = hand + [tile]
+                need = (Counter(base(t) for t in before) - _ps_counts(model.ps))
+                n = sum(need.values())
+                if n == 1 and all(v >= 0 for v in need.values()):
+                    xb = next(k for k, v in need.items() if v)
+                    red_delta = _red_count(before) - self._ps_red_count(model)
+                    x = self._draw_actual(xb, before, red_delta)
+                    model = self._emit(model, events,
+                                       {"type": "tsumo", "actor": 0, "pai": x})
+                elif n != 0:
+                    raise LiveModelError(f"self river hand delta is {dict(need)} before {tile}")
+                ts = (model.ps.last_self_tsumo == tile)
+                model = self._emit(model, events,
+                                   {"type": "dahai", "actor": 0, "pai": tile,
+                                    "tsumogiri": bool(ts)})
+            else:
+                if not self._no_draw[p]:
+                    model = self._emit(model, events,
+                                       {"type": "tsumo", "actor": p, "pai": "?"})
+                self._no_draw[p] = False
+                model = self._emit(model, events,
+                                   {"type": "dahai", "actor": p, "pai": tile,
+                                    "tsumogiri": False})
+        return model
+
+    def _turn_order(self, st):
+        idx = JIKAZE_IDX.get(st.get("jikaze"))
+        if idx is None:
+            return {p: p for p in range(4)}
+        oya = (4 - idx) % 4
+        return {p: (p - oya) % 4 for p in range(4)}
+
+    # ------------------------------------------------------------------ riichi
+    def _sync_riichi(self, st, cur):
+        for p in range(4):
+            if not cur["riichi"][p] or self._riichi_done[p]:
+                continue
+            events = list(self.events)
+            idx = None
+            for i in range(len(events) - 1, -1, -1):
+                e = events[i]
+                if e.get("type") == "dahai" and int(e.get("actor", -1)) == p:
+                    idx = i
+                    break
+            if idx is None:
+                # 宣言牌还没出现；下一帧再试。
+                continue
+            # 宣言牌必须是最近一张牌河（如果已经被我们处理）；否则可能
+            # 是 Tracker 先看到了分数扣减、牌河晚两帧。
+            if cur["rivers"][p]:
+                last_r = cur["rivers"][p][-1]
+                # 找到最后一张属于 p 的 dahai；若它不是当前最后一张河牌，
+                # 仍按最近一次 p 的弃牌处理（绝大多数情况就是宣言牌）。
+                _ = last_r
+            reach = {"type": "reach", "actor": p}
+            accepted = {"type": "reach_accepted", "actor": p}
+            events.insert(idx, reach)
+            events.insert(idx + 2, accepted)
+            mm = self._replay(events)
+            self.model = mm
+            self.events = events
+            self._riichi_done[p] = True
+
+    def _replay(self, events):
+        model = ModelState(self.me, self.version)
+        for e in events:
+            model.update(e)
+        return model
+
+    def _check_hand(self, cur):
+        assert self.model is not None
+        got = Counter(base(t) for t in cur["hand"])
+        want = _ps_counts(self.model.ps)
+        if got != want:
+            raise LiveModelError(
+                f"self hand mismatch after sync: ocr={dict(got)} model={dict(want)}")
+
+
+def _remove_one(tiles: list[str], called: str) -> list[str]:
+    out = list(tiles)
+    try:
+        out.remove(called)
+    except ValueError:
+        for i, t in enumerate(out):
+            if base(t) == base(called):
+                out.pop(i)
+                break
+        else:
+            raise LiveModelError(f"called {called} not in meld {tiles}")
+    return out

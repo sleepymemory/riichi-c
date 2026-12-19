@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from tools.advisor import bridge, suggest  # noqa: E402
+from tools.advisor import bridge, model_state, suggest  # noqa: E402
 
 WINDS = {"E": "E", "S": "S", "W": "W", "N": "N"}
 TILES = [bridge.tile_str(i) for i in range(34)] + ["5mr", "5pr", "5sr"]
@@ -229,8 +229,8 @@ class Tracker:
             st["riichi"] = list(self.riichi)
             st["scores"] = list(self.scores)
             st["phase"] = 0
-            # reach 是宣告事件；后面的 dahai 才是实际出牌，这里不能再输出一次决策。
-            self.turn = "idle"
+            # reach 之后还要选择立直宣言牌；libriichi 在 reach 后仍置 can_discard。
+            self.turn = "myturn" if arel == 0 else "idle"
         elif t == "reach_accepted":
             a = int(ev.get("actor", 0))
             self.kyotaku += 1000
@@ -289,7 +289,7 @@ def label_event(label: int, me: int, st: dict) -> dict | None:
 
 def main() -> int:
     me = int(sys.argv[-1]) if len(sys.argv) > 1 else 0
-    eng = None
+    model = None
     sess = None
     tr = Tracker(me)
     out = sys.stdout
@@ -306,6 +306,12 @@ def main() -> int:
         if os.environ.get("SE_DUMP"):
             with open("/tmp/se_in.log", "a") as f:
                 f.write(line + "\n")
+        # 模型状态与 Tracker 并行维护：同一份 mjai 事件喂给 libriichi，
+        # 输入特征与训练完全一致；Tracker 只负责给 label_event 提供牌河等展示信息。
+        if ev.get("type") == "start_kyoku":
+            model = model_state.ModelState(me)
+        if model is not None:
+            model.update(ev)
         st = tr.update(ev)
         if os.environ.get("SE_TRACE") and ev.get("type") in ("chi", "pon", "daiminkan", "ankan", "kakan", "dahai", "tsumo"):
             print("TRACE %s actor=%s me=%s handlen=%d melds=%s" % (ev.get("type"), ev.get("actor"), me,
@@ -313,20 +319,17 @@ def main() -> int:
                   file=sys.stderr, flush=True)
         ev_out = None
         meta = {"mask_bits": 0}
-        if st is not None and tr.turn != "idle" and ev.get("type") not in ("start_game", "end_game", "end_kyoku"):
+        if (model is not None and st is not None and tr.turn != "idle"
+                and ev.get("type") not in ("start_game", "end_game", "end_kyoku")):
             try:
-                if eng is None:
-                    eng, sess = suggest.load()
-                # bridge 的 snapshot 约定：0=自家；Tracker 已把州/副露/分数都转到相对座位。
-                st["me"] = 0
-                st["phase"] = tr.phase
-                _nm = len(st.get("melds", [[]] * 4)[0])
-                if os.environ.get("SE_GUARD", "0") != "0" and _nm >= 3 and len(st.get("hand") or []) <= 5:
-                    raise ValueError("skip risky 3-meld state (C segfault)")
+                if sess is None:
+                    sess = suggest.load_session()
                 if os.environ.get("SE_DUMP"):
                     with open("/tmp/se_state.json", "w") as f:
                         json.dump(st, f, ensure_ascii=False)
-                obs, mask, cans = bridge.encode_state(eng, st)
+                import numpy as np
+
+                obs, mask = model.encode()
                 bits = 0
                 for i, v in enumerate(mask):
                     if v:
@@ -334,8 +337,7 @@ def main() -> int:
                 if tr.turn == "call" and not any(mask[38:45]):
                     bits = 0
                 if bits.bit_count() > 1:
-                    import numpy as np
-                    q = sess.run(None, {sess.get_inputs()[0].name: obs[None].astype(np.float32)})[0][0]
+                    q = sess.run(None, {sess.get_inputs()[0].name: obs[None]})[0][0]
                     if not np.isfinite(q).all():
                         print("NAN at", json.dumps(ev, ensure_ascii=False), "hand", st["hand"],
                               "dora", st["dora"], "melds", st["melds"][0], "nanobs", int(np.isnan(obs).sum()),
@@ -365,7 +367,6 @@ def main() -> int:
                                    int(ev.get("oya", _g % 4))] + _sc)
             except Exception:
                 pass
-        ev_out = locals().get("ev_out")
         if ev_out is None:
             ev_out = {"type": "none"}
         if meta.get("mask_bits", 0) > 1:

@@ -1,0 +1,218 @@
+"""LiveModel 必须把实时可见状态重建成与 libriichi 训练一致的决策输入。
+
+这里用牌谱事件模拟 OCR Tracker 的可见状态（手牌 + 只增不减的牌河 + 副露），
+逐事件喂给 LiveModel，并在每个自家动作前对比直接回放的 libriichi PlayerState。
+"""
+import unittest
+from collections import Counter
+from pathlib import Path
+
+from tools.advisor import paipu
+
+
+def base(tile):
+    return {"5mr": "5m", "5pr": "5p", "5sr": "5s"}.get(tile, tile)
+
+
+def remove_tile(hand, tile):
+    for i, t in enumerate(hand):
+        if t == tile:
+            hand.pop(i)
+            return
+    for i, t in enumerate(hand):
+        if base(t) == base(tile):
+            hand.pop(i)
+            return
+
+
+class TrackerLike:
+    """牌谱事件 → LiveModel 实际会看到的 Tracker 状态（无空槽/无 called 元数据）。"""
+
+    def __init__(self, me):
+        self.me = me
+        self.hands = [[] for _ in range(4)]
+        self.melds = [[] for _ in range(4)]
+        self.rivers = [[] for _ in range(4)]
+        self.scores = [25000] * 4
+        self.riichi = [False] * 4
+        self.dora = []
+        self.oya = 0
+        self.bakaze = "E"
+        self.kyoku = 1
+        self.honba = 0
+        self.kyotaku = 0
+        self.last_discard = None
+        self.last_seat = None
+        self.last_tsumo = None
+        self.hand_drawn = None
+
+    def rel(self, p):
+        return (p - self.me) % 4
+
+    def state(self):
+        me = self.me
+        return {
+            "bakaze": self.bakaze,
+            "jikaze": "ESWN"[(me - self.oya) % 4],
+            "kyoku": self.kyoku,
+            "honba": self.honba,
+            "kyotaku": self.kyotaku,
+            "scores": [self.scores[(me + i) % 4] for i in range(4)],
+            "hand": list(self.hands[me]),
+            "melds": [[dict(x) for x in self.melds[(me + i) % 4]] for i in range(4)],
+            "rivers": [list(self.rivers[(me + i) % 4]) for i in range(4)],
+            "dora": list(self.dora),
+            "riichi": [self.riichi[(me + i) % 4] for i in range(4)],
+            "riichi_accepted": [self.riichi[(me + i) % 4] for i in range(4)],
+            "last_discard": self.last_discard,
+            "last_discard_seat": None if self.last_seat is None else self.rel(self.last_seat),
+            "last_tsumo": self.last_tsumo,
+            "hand_drawn": self.hand_drawn,
+        }
+
+    def update(self, ev):
+        t = ev.get("type")
+        a = ev.get("actor")
+        me = self.me
+        if t == "start_kyoku":
+            self.hands = [list(h) for h in ev["tehais"]]
+            self.melds = [[] for _ in range(4)]
+            self.rivers = [[] for _ in range(4)]
+            self.scores = list(ev["scores"])
+            self.riichi = [False] * 4
+            self.dora = [ev["dora_marker"]]
+            self.oya = int(ev["oya"])
+            self.bakaze = ev["bakaze"]
+            self.kyoku = int(ev["kyoku"])
+            self.honba = int(ev.get("honba", 0))
+            self.kyotaku = int(ev.get("kyotaku", 0))
+            self.last_discard = None
+            self.last_seat = None
+            self.last_tsumo = None
+            self.hand_drawn = None
+            return
+        if t == "tsumo":
+            self.hands[a].append(ev["pai"])
+            if a == me:
+                self.last_tsumo = ev["pai"]
+                if len(self.hands[me]) == 14:
+                    self.hand_drawn = ev["pai"]
+        elif t == "dahai":
+            remove_tile(self.hands[a], ev["pai"])
+            self.rivers[a].append(ev["pai"])
+            self.last_discard = ev["pai"]
+            self.last_seat = a
+            if a == me:
+                self.last_tsumo = None
+                self.hand_drawn = None
+        elif t in ("chi", "pon", "daiminkan"):
+            pai = ev["pai"]
+            consumed = list(ev.get("consumed") or [])
+            for c in consumed:
+                remove_tile(self.hands[a], c)
+            self.melds[a].append({"type": t, "tiles": [pai] + consumed})
+        elif t == "ankan":
+            consumed = list(ev["consumed"])
+            for c in consumed:
+                remove_tile(self.hands[a], c)
+            self.melds[a].append({"type": "ankan", "tiles": consumed})
+        elif t == "kakan":
+            pai = ev["pai"]
+            remove_tile(self.hands[a], pai)
+            for m in self.melds[a]:
+                if m["type"] == "pon" and base(m["tiles"][0]) == base(pai):
+                    m["type"] = "kakan"
+                    m["tiles"].append(pai)
+                    break
+        elif t == "reach_accepted":
+            self.riichi[a] = True
+            self.scores[a] -= 1000
+        elif t == "dora":
+            self.dora.append(ev["dora_marker"])
+
+
+class TestLiveModel(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from tools.advisor.model_state import ModelState, load_libriichi
+            load_libriichi()
+        except Exception as exc:  # noqa: BLE001
+            raise unittest.SkipTest(f"libriichi not available: {exc}") from exc
+        cls.ModelState = ModelState
+
+    def test_call_events_are_moved_before_self_discard(self):
+        from tools.advisor.live_model import LiveModel
+
+        lm = LiveModel()
+        events = [
+            {"type": "dahai", "actor": 3, "pai": "7m", "tsumogiri": False},
+            {"type": "tsumo", "actor": 0, "pai": "2m"},
+            {"type": "dahai", "actor": 0, "pai": "2m", "tsumogiri": True},
+        ]
+        tail = lm._take_call_events(0, 3, events)
+        self.assertIsNotNone(tail)
+        self.assertEqual([e["type"] for e in tail], ["tsumo", "dahai"])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[-1]["actor"], 3)
+
+    def test_paipu_replay_masks_match_libriichi(self):
+        from tools.advisor.live_model import LiveModel
+
+        me = 2
+        path = (Path(__file__).resolve().parents[1] / "tools" / "advisor" / "data"
+                / "paipu" / "261219-d40cb240-517b-4b36-b10d-694fd5c2a91f.json")
+        doc = paipu.load(str(path), me)
+        ref = self.ModelState(me)
+        lm = LiveModel()
+        sim = TrackerLike(me)
+        checked = 0
+        prev_ev = None
+        for ev in doc.mjai:
+            if prev_ev is not None:
+                ok = lm.sync(sim.state())
+                if ok and prev_ev.get("type") == "reach" and ev.get("actor") == me:
+                    # OCR 在立直成立后才知道 riichi；宣言牌决策由 live_watch 暂停模型。
+                    pass
+                elif ev.get("actor") == me and ev.get("type") in (
+                        "dahai", "chi", "pon", "daiminkan", "ankan", "kakan", "reach"):
+                    self.assertTrue(ok, lm.error)
+                    _, mask = lm.encode()
+                    _, ref_mask = ref.encode()
+                    self.assertTrue(
+                        (mask == ref_mask).all(),
+                        f"mask mismatch at {ev.get('type')} {ev.get('pai')}: "
+                        f"{[i for i in range(46) if mask[i] != ref_mask[i]]}",
+                    )
+                    checked += 1
+            ref.update(ev)
+            sim.update(ev)
+            prev_ev = ev
+        self.assertGreater(checked, 10)
+
+    def test_reach_inserted_before_declaration_discard(self):
+        from tools.advisor.live_model import LiveModel
+
+        me = 2
+        path = (Path(__file__).resolve().parents[1] / "tools" / "advisor" / "data"
+                / "paipu" / "261219-d40cb240-517b-4b36-b10d-694fd5c2a91f.json")
+        doc = paipu.load(str(path), me)
+        lm = LiveModel()
+        sim = TrackerLike(me)
+        saw_reach = False
+        for ev in doc.mjai:
+            if ev.get("type") == "reach" and ev.get("actor") == me:
+                saw_reach = True
+            if ev.get("type") == "reach_accepted" and ev.get("actor") == me and saw_reach:
+                # Tracker 在看到分数下降后才把 riichi 置真。
+                sim.update(ev)
+                self.assertTrue(lm.sync(sim.state()), lm.error)
+                self.assertTrue(any(e.get("type") == "reach" for e in lm.events))
+                return
+            lm.sync(sim.state())
+            sim.update(ev)
+        self.fail("no self reach in test game")
+
+
+if __name__ == "__main__":
+    unittest.main()
