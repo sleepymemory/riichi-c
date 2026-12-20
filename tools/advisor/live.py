@@ -189,7 +189,12 @@ class Tracker:
                     self_river_accepted = True
             melds = self._norm_melds(r["melds"].get(side) or [])
             cur_melds = st["melds"][k]
-            if melds != cur_melds:
+            if len(melds) < len(cur_melds):
+                # 已成立的副露不可能消失。OCR 在鸣牌高亮、其他玩家动作遮挡
+                # 时会把边上的副露读丢一两帧；下一帧又读回来会让 LiveModel
+                # 看到副露数量回缩并整局失步。保留已有副露，等 OCR 恢复。
+                self._meld_candidate.pop(side, None)
+            elif melds != cur_melds:
                 # 新副露、同数量改写（高亮动画把吃误读成碰）和数量减少（动画
                 # 误检）都必须连续两帧一致才提交；调用动画只持续一帧时不能
                 # 把副露写进状态，否则手牌与副露会暂时对不上。

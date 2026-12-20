@@ -291,7 +291,8 @@ def main(argv=None) -> int:
         last_write = time.time()
         if payload["status"] != last_status:
             print(f"[live_watch] {time.strftime('%H:%M:%S')} {payload['status']} "
-                  f"{payload.get('extra', '')} top={payload.get('top')}", flush=True)
+                  f"{payload.get('extra', '')} warnings={payload.get('warnings')} "
+                  f"top={payload.get('top')}", flush=True)
             last_status = payload["status"]
         if log_path:
             log_path.parent.mkdir(parents=True, exist_ok=True)

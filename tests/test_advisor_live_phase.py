@@ -98,6 +98,26 @@ class TestLivePhase(unittest.TestCase):
         self.assertEqual(st["rivers"][0], ["E", "9s"])
         self.assertIsNone(st["hand_drawn"])
 
+    def test_opponent_meld_never_shrinks(self):
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                "1p", "2p", "3p"]
+        pon = {"type": "pon", "tiles": ["W", "W", "W"]}
+        r = result(hand)
+        r["melds"]["left"] = [pon]
+        tr.rec.recognize = lambda _img: r
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(len(st["melds"][3]), 1)
+        # 遮挡/高亮的单帧或连续两帧漏读不能让已经成立的副露消失。
+        r = result(hand)
+        r["melds"]["left"] = []
+        tr.rec.recognize = lambda _img: r
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(len(st["melds"][3]), 1)
+
     def test_self_meld_requires_valid_hand_total(self):
         with mock.patch("tools.advisor.live.Recognizer"):
             tr = live.Tracker()
