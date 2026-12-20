@@ -52,6 +52,21 @@ def heartbeat_ts(path: Path) -> tuple[float | None, dict]:
         return None, {}
 
 
+def heartbeat_age(path: Path, last_ts: float | None, now: float) -> tuple[float | None, float | None]:
+    """返回 (age, 新的 last_ts)。
+
+    live_watch 用 写临时文件 + os.replace 原子更新心跳；在 WSL 的 /mnt/c
+    (drvfs) 上替换瞬间另一进程可能短暂看到 FileNotFoundError（实测约
+    0.1% 次读取）。一次读失败不能当成心跳丢失：沿用上次成功读到的时间戳，
+    让调用方只有在真正超时（或从未读到心跳）时才处理。
+    """
+    ts, _ = heartbeat_ts(path)
+    if ts is not None:
+        last_ts = ts
+    age = None if last_ts is None else now - last_ts
+    return age, last_ts
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--win-dir", required=True)
@@ -96,10 +111,12 @@ def main(argv=None) -> int:
     started_at = 0.0
     last_frame_warn = 0.0
     last_hb_warn = 0.0
+    last_hb_ts: float | None = None
     restarts = 0
 
     def launch() -> subprocess.Popen:
-        nonlocal restarts
+        nonlocal restarts, last_hb_ts
+        last_hb_ts = None
         try:
             hb.unlink()
         except FileNotFoundError:
@@ -126,12 +143,11 @@ def main(argv=None) -> int:
                 log(f"child exited code={proc.returncode}; restarting")
                 proc = launch()
                 started_at = now
-            hb_ts, _ = heartbeat_ts(hb)
-            hb_age = None if hb_ts is None else now - hb_ts
+            hb_age, last_hb_ts = heartbeat_age(hb, last_hb_ts, now)
             # 启动宽限期内心跳还没来是正常的（模型加载/首帧识别）。
             if now - started_at > a.grace and (hb_age is None or hb_age > a.stale):
-                log(f"heartbeat stale (age={hb_age if hb_age is not None else 'missing'}s) "
-                    f"> {a.stale}s; killing child")
+                age_s = "missing" if hb_age is None else f"{hb_age:.1f}"
+                log(f"heartbeat stale (age={age_s}) > {a.stale}s; killing child")
                 try:
                     proc.terminate()
                     try:
