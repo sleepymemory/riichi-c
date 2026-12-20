@@ -134,6 +134,32 @@ tools/advisor/data/<会话名>/
 - 单元测试：`python3 -m unittest tests.test_advisor_live_model tests.test_advisor_live_phase tests.test_advisor_paipu -v`
   （其中 libriichi 用例在缺少 Mortal 构建时跳过）。
 
+### 对手摸切/手切被全部 mask 时的切牌变化（反事实实验）
+
+实时拿不到对手的 `tsumogiri`。`tools/advisor/mask_experiment.py` 在 `build/selfplay`
+实际生成的对局日志上，对同一真实决策态分别用 truth / 对手全手切 / 对手全摸切重新编码，
+比较 `riichi_dagger_v4` 的 greedy 动作；不改变对局轨迹，只改喂给模型的观测。
+
+```bash
+# 生成对局（--nonce 不同批次不重号）
+./build/selfplay --model release/riichi_dagger_v4.onnx --policy onnx \
+  --obs-version 4 --nonce 20000 --key 0 --games 60 --out '/tmp/mask_games/{nonce}.json.gz' --gzip-level 1
+# 统计（可多进程分片后合并；--threads 2 控制 ORT 线程）
+PYTHONPATH=. python3 -m tools.advisor.mask_experiment \
+  --logs /tmp/mask_games --limit 60 --out tools/advisor/data/mask_experiment.json
+```
+
+60 局、40,009 个决策态、30,996 个“建议为打牌”的决策态上的结果：
+- 当前口径（对手全手切）与真实 flags 相比：569/30,996 打牌建议改变 = **1.84%**；
+  在观测确实不同的 25,599 个状态里为 2.22%。
+- 对手全摸切：2,222/30,996 = **7.17%**（观测不同的 30,283 个状态里 7.34%）。
+- 手切 vs 摸切两种极端口径互相比较：2,359/30,996 = **7.61%**。
+- 所有变体的合法 mask 完全相同（mask_diff=0）；四个座位的变化率约为 1.7–2.0% / 6.9–7.3%。
+- `all_tedashi` / `all_tsumogiri` 与对手口径等价：libriichi 的 obs 不编码自家弃牌的 flags。
+
+这是同状态的反事实动作比较，不是重开整局后的得分/顺位比较；要评估后者需要改
+`selfplay`，让它用 masked obs 重打整局。
+
 ### 外部监视 / 实时建议
 
 只读录制帧，不注入客户端、不点击、不联网；建议由我们的 `riichi_dagger_v4` 给出。
