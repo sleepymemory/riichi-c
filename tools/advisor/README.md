@@ -111,9 +111,13 @@ tools/advisor/data/<会话名>/
 - `advice.py` 直接回放 `paipu.mjai`；`live_model.py` 把 OCR `Tracker` 的可见状态增量重建成
   mjai 事件再喂给 libriichi。开局从空桌开始；若中途接入但当前局无副露/立直/杠，会用可见牌河
   合成无鸣牌历史；已有副露/立直/杠的中途局面等下一局再初始化（避免给出 OOD 建议）。
-- 已知视觉限制：单帧 OCR 看不到对手是否摸切（`tsumogiri`/`is_tedashi`），也看不到对手立直
-  宣言牌的时机；实时重建时对手弃牌按手切处理，牌河 meta/`last_tedashis` 可能与训练态有差异。
-  这是当前特征依赖视觉不可见信息导致的限制；`LiveModel.warnings` 会标记中途合成开局。
+- 已知视觉限制：
+  * 摸切/手切（`tsumogiri`/`is_tedashi`）：单帧 OCR 看不到对手的弃牌是否摸切。当前实时填法为：
+    自家按 `last_self_tsumo` 判断真实摸切/手切；对手及吃/碰后的弃牌一律按手切
+    （`tsumogiri=False`）填，libriichi 没有“未知”通道。因此对手牌河的 `tedashi` 特征和
+    `last_tedashis` 可能与训练态有差异。
+  * 对手立直宣言牌的时机也无法从单帧精确还原。
+  * 这是当前特征依赖视觉不可见信息导致的限制；`LiveModel.warnings` 会标记中途合成开局。
 - 实时识别到自家中途吃/碰时，OCR 有时先看到自家后续弃牌、两帧后才识别出副露；
   `LiveModel._take_call_events` 会把这段 self 摸牌/弃牌移到鸣牌之后（弃牌改判手切），
   避免手牌计数与训练态错位。
