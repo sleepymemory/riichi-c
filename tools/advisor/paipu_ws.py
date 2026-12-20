@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """对局 WS 帧 -> paipu JSON（与浏览器导出同构：head + data.actions）。
 
-输入是 win_cdp_ws.ps1 抓的帧 JSON 列表（每项 {opcode,len,data(base64)}），
-取最大的一帧（GameDetailRecords），用 liqi_pb2 解码成 actions。
+输入是 win_ws3.ps1 / win_cdp_ws.ps1 抓的帧 JSON 列表（每项 {opcode,len,data(base64)}），
+取最大的一帧（GameDetailRecords），用仓库内 `tools/advisor/proto/protocol_pb2.py`
+（源自 ms_api 0.11.252，见 proto/README.md）解码成 actions。
 
-依赖：liqi_pb2.py（由 liqi.proto 生成）与 protobuf 运行时。当前从 /tmp 加载，
-后续把 liqi.proto + 生成脚本收进 tools/advisor/proto/。
+不依赖 `/tmp`，也不需要旧版 `liqi_pb2.py`。
 """
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-for p in (str(HERE / "proto"), "/tmp", "/tmp/gt"):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+REPO_ROOT = HERE.parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-import liqi_pb2 as pb  # noqa: E402
+from tools.advisor.proto import protocol_pb2 as pb  # noqa: E402
 from google.protobuf.json_format import MessageToDict  # noqa: E402
 
 

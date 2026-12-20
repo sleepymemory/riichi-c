@@ -38,10 +38,12 @@ python3 -m tools.advisor.review --session tools/advisor/data/2026-12-11-a
 **牌谱自动预填（推荐，先跑这个）**
 
 ```bash
-# 1) 获取这局牌谱 JSON：对局客户端导出，或本机自动抓取（推荐）：
-#    tools/advisor/fetch_paipu_local.py --help
-#    凭据由 read_ms_creds.ps1 通过 stdout 管道传入（不落盘）；
-#    完整流程与依赖重建见 skill `.dsh/skills/majsoul-session/SKILL.md`
+# 1) 获取这局牌谱 JSON（官方分享链接 → 原始 JSON；只走 9222 小号 Edge）：
+#    /home/process/repo/Mortal/miniconda3/bin/python3 -u tools/advisor/fetch_paipu_edge.py --check
+#    /home/process/repo/Mortal/miniconda3/bin/python3 -u tools/advisor/fetch_paipu_edge.py '<分享URL 或 UUID>'
+#    校验：9222 监听进程带 --user-data-dir=C:\Users\Guoch\dsh_edge_prof，
+#    且页面 localStorage.webgl_crash_user_v1 == "121709"；不读凭据、不用主号。
+#    完整启动流程/账号约束见 skill `majsoul-session`
 # 2) --me 是你自己的座位（0=东起，按牌谱里的绝对座位）
 python3 -m tools.advisor.pipeline paipu.json --session tools/advisor/data/2026-12-11-a --me 2
 # 看对齐结果没问题后写入 sidecar
@@ -107,8 +109,11 @@ tools/advisor/data/<会话名>/
 - Mortal 回退使用的 `MORTAL_SRC` 默认是 `$HOME/repo/Mortal/Mortal`，可用环境变量覆盖。
 - Windows/WSL 路径可用 `WIN_USER` / `WIN_TEMP` / `WIN_TEMP_WSL` / `PS_EXE` / `WIN_REC_BASE` /
   `WIN_REC_CTL` 覆盖；`live.py` 目前是 CLI，实时状态与建议见 `--help`。
-- 牌谱导入用的抓包脚本在 `tools/advisor/win_ws3.ps1`；app 默认从 Windows
-  `%TEMP%\win_ws3.ps1` 读取，新机器请先复制过去，或设置 `WS_PS1`。
+- 牌谱抓取经 9222 小号 Edge：`win_ws3.ps1`（抓 WebSocket 帧）与 `win_cdp.ps1`（页面检查）
+  在 `tools/advisor/`；`fetch_paipu_edge.py` 会在 Windows `%TEMP%` 缺少或副本不同步时从仓库
+  覆盖复制，也可用 `WS_PS1`/`CDP_PS1` 覆盖。Edge 必须带
+  `--user-data-dir=C:\Users\Guoch\dsh_edge_prof`、`--remote-debugging-port=9222`，窗口可见/前台
+  并带防遮挡/防节流 flags；启动、录制/悬浮窗与关闭流程见 skill `majsoul-session`。
 
 ### 模型输入（训练 / 复盘 / 实时统一）
 
@@ -134,7 +139,7 @@ tools/advisor/data/<会话名>/
   悄悄退回旧编码器。
 - `compare_live.py` 也改为使用 `advice.compute` 的 libriichi 建议；`embed_session.py`/`review.py` 中仍保留 C bridge 编码，
   仅用于历史标注/编码校验，不参与训练、复盘或实时推理。
-- 单元测试：`python3 -m unittest tests.test_advisor_live_model tests.test_advisor_live_phase tests.test_advisor_paipu -v`
+- 单元测试：`python3 -m unittest tests.test_advisor_live_model tests.test_advisor_live_phase tests.test_advisor_paipu tests.test_advisor_fetch_edge -v`
   （其中 libriichi 用例在缺少 Mortal 构建时跳过）。
 
 ### 对手摸切/手切被全部 mask 时的切牌变化（反事实实验）
