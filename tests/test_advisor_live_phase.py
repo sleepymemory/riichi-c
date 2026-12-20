@@ -298,6 +298,96 @@ class TestLivePhase(unittest.TestCase):
         self.assertEqual(len(st["hand"]), 13)
         self.assertEqual(st["rivers"][0], ["E"])
 
+    def test_indexed_river_label_flip_does_not_duplicate(self):
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                "1p", "2p", "3p", "4p"]
+
+        def frame(top, indices, conf=0.98):
+            r = result(hand)
+            r["rivers"]["top"] = list(top)
+            r["river_indices"] = {"self": [], "right": [], "top": list(indices),
+                                  "left": []}
+            r["rivers_confidence"] = {"self": 1.0, "right": 1.0,
+                                      "top": conf, "left": 1.0}
+            return r
+
+        base = ["S", "N", "1s", "2m", "1p", "2p"]
+        tr.rec.recognize = lambda _img: frame(base, range(6))
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][2], base)
+
+        # 同一槽位 0 的标签抖动成 8m，并新出现槽位 6 的红五筒；只应追加
+        # 槽位 6 的新牌，绝不能再把整条 raw 追加一次（那会让已有 N 变两张）。
+        flipped = ["8m", "N", "1s", "2m", "1p", "2p", "5pr"]
+        tr.rec.recognize = lambda _img: frame(flipped, range(7), 0.816)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][2], base)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][2], base + ["5pr"])
+
+        # raw 回到压缩后的 6 张（漏掉槽位 6）也不能删掉历史或重复追加。
+        tr.rec.recognize = lambda _img: frame(base, range(6))
+        for _ in range(3):
+            st = tr.update(None)
+        self.assertEqual(st["rivers"][2], base + ["5pr"])
+
+    def test_indexed_river_missing_old_slots_are_not_new(self):
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                "1p", "2p", "3p", "4p"]
+        old = ["E", "C", "N", "P", "9p", "P", "1p"]
+        r = result(hand)
+        r["rivers"]["left"] = list(old)
+        r["river_indices"] = {"self": [], "right": [], "top": [],
+                              "left": list(range(7))}
+        r["rivers_confidence"] = {"self": 1.0, "right": 1.0,
+                                  "top": 1.0, "left": 0.98}
+        tr.rec.recognize = lambda _img: r
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][3], old)
+        # raw 现在只从槽位 4 开始（旧槽位漏检、标签也不稳定），最后槽位 7
+        # 才是新弃牌；不能把整段 4 张当新牌。低置信动画也不能提交。
+        r = result(hand)
+        r["rivers"]["left"] = ["F", "P", "9p", "1p"]
+        r["river_indices"] = {"self": [], "right": [], "top": [],
+                              "left": [4, 5, 6, 7]}
+        r["rivers_confidence"] = {"self": 1.0, "right": 1.0,
+                                  "top": 1.0, "left": 0.98}
+        tr.rec.recognize = lambda _img: r
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][3], old)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][3], old + ["1p"])
+
+    def test_indexed_self_discard_requires_two_frames_with_hand(self):
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        fourteen = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                    "1p", "2p", "3p", "4p", "E"]
+        thirteen = fourteen[:-1]
+        r = result(fourteen)
+        r["river_indices"] = {"self": [], "right": [], "top": [], "left": []}
+        tr.rec.recognize = lambda _img: r
+        st = tr.update(None)
+        self.assertEqual(len(st["hand"]), 14)
+
+        r = result(thirteen, self_river=["E"])
+        r["river_indices"] = {"self": [0], "right": [], "top": [], "left": []}
+        r["rivers_confidence"] = {"self": 0.98, "right": 1.0,
+                                  "top": 1.0, "left": 1.0}
+        tr.rec.recognize = lambda _img: r
+        st = tr.update(None)
+        self.assertEqual(len(st["hand"]), 14)
+        self.assertEqual(st["rivers"][0], [])
+        st = tr.update(None)
+        self.assertEqual(len(st["hand"]), 13)
+        self.assertEqual(st["rivers"][0], ["E"])
+
     def test_self_river_waits_for_hand_to_drop(self):
         with mock.patch("tools.advisor.live.Recognizer"):
             tr = live.Tracker()

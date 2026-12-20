@@ -466,11 +466,13 @@ def river_tiles(img, side):
     return out[:18]
 
 
-def river_slots(img, side):
+def river_slots(img, side, with_index=False):
     """固定格位 + 亮度判存在：比连通域稳（旋转/空洞/遮挡都不影响计数）。
 
     空格位与「被鸣走的空洞」都不亮，天然只保留打出的牌；
     i 的顺序由 RIVER_GEOM 的 dx/dy 方向决定，与 river_tiles 一致。
+    with_index=True 时返回 (i, box)，让上层知道哪些槽位存在；只返回 box
+    会把空槽/漏检槽压掉，牌河变长换行时无法与 state 对齐。
     """
     arr = _as_arr(img)
     gp = RIVER_GEOM[side]
@@ -507,7 +509,10 @@ def river_slots(img, side):
                 mb = (bot.min(axis=2) > 110) & (bot.max(axis=2) > 150)
                 if bot.size == 0 or float(mb.mean()) <= 0.30:
                     continue
-            boxes.append((x0, y0, x1, y1))
+            if with_index:
+                boxes.append((i, (x0, y0, x1, y1)))
+            else:
+                boxes.append((x0, y0, x1, y1))
     return boxes
 
 

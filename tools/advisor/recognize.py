@@ -135,11 +135,13 @@ class Recognizer:
 
     # ---------- 牌河 ----------
     def _read_rivers(self, img):
-        out, conf = {}, {}
+        out, conf, indices = {}, {}, {}
         for side in SIDE_ORDER:
-            slots = _boxes(L.river_slots(img, side))
+            slot_items = L.river_slots(img, side, with_index=True)
+            slots = _boxes([b for _, b in slot_items])
+            idxs = [int(i) for i, _ in slot_items]
             if not slots:
-                out[side], conf[side] = [], 1.0
+                out[side], conf[side], indices[side] = [], 1.0, []
                 continue
             rot = ROT[side]
             # 左右/对家牌河里的最后一张会转回正面显示（不是该家的固定朝向），
@@ -188,7 +190,8 @@ class Recognizer:
                 best_probs.append(max(0.0, best_score))
             out[side] = best_names
             conf[side] = float(np.mean(best_probs)) if best_probs else 0.0
-        return out, conf
+            indices[side] = idxs
+        return out, conf, indices
 
     # ---------- 副露 ----------
     def _read_melds(self, img):
@@ -385,6 +388,7 @@ class Recognizer:
         if not L.is_table(img):
             return {"hand": [], "hand_drawn": None, "hand_confidence": 0.0,
                     "rivers": {k: [] for k in SIDE_ORDER}, "rivers_confidence": {},
+                    "river_indices": {k: [] for k in SIDE_ORDER},
                     "melds": {k: [] for k in SIDE_ORDER}, "dora_indicators": [],
                     "scores": [None] * 4,
                     "round": {"bakaze": None, "kyoku": None, "honba": None,
@@ -392,7 +396,7 @@ class Recognizer:
                     "turn": None, "table": False,
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1)}
         hand, drawn, hconf = self._read_hand(img)
-        rivers, rconf = self._read_rivers(img)
+        rivers, rconf, rindex = self._read_rivers(img)
         melds = self._read_melds(img)
         dora = self._read_dora(img)
         scores, rnd = self._read_round(img)
@@ -403,6 +407,7 @@ class Recognizer:
             "hand_confidence": round(hconf, 3),
             "rivers": rivers,
             "rivers_confidence": {k: round(v, 3) for k, v in rconf.items()},
+            "river_indices": rindex,
             "melds": melds,
             "dora_indicators": dora,
             "scores": scores,

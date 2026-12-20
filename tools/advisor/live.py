@@ -82,6 +82,11 @@ class Tracker:
         self._meld_candidate = {}
         self._hand_candidate = None
         self._pending_drop = None
+        # 牌河按固定槽位保存：槽位号是身份，牌面标签只是读数。OCR 压缩返回
+        # 的牌名列表会丢掉空槽/漏检槽，牌河换行或同一槽位标签抖动时，不能
+        # 再用列表子序列去推断新弃牌（曾把整条 raw 重复追加，导致第五张 N）。
+        self._river_slot_map = {s: {} for s in SIDES}
+        self._river_slot_candidate = {}
         # phase 只保留作展示/兼容；实时模型由 LiveModel → libriichi 决定合法动作。
         self._after_call = False
 
@@ -132,6 +137,19 @@ class Tracker:
         """已成立副露里 4 张杠的数量。"""
         return sum(1 for m in (melds or []) if len(m.get("tiles") or []) >= 4)
 
+    @staticmethod
+    def _new_river_slots(slot_map, raw_slots):
+        """已提交牌河之后真正新增的槽位；旧槽位标签变化/漏检不算新弃牌。
+
+        slot_map 为空表示刚开始跟踪（可能从中局启动），此时当前可见的所有
+        槽位都是待确认的初始牌河；之后只接受比已提交最大槽位更大的槽位。
+        被鸣走的牌会留下空槽，其槽位号仍保留在 slot_map 里，不能复用。
+        """
+        if not slot_map:
+            return dict(raw_slots)
+        last = max(slot_map)
+        return {i: t for i, t in raw_slots if i > last}
+
     def _blank(self):
         return dict(me=0, bakaze="E", jikaze="E", kyoku=1, honba=0, kyotaku=0,
                     scores=[25000] * 4,
@@ -163,8 +181,21 @@ class Tracker:
         prev_total = len(st["hand"]) + 3 * len(st["melds"][0])
         raw_self_river = list(r["rivers"].get("self") or [])
         self_river_conf = float((r.get("rivers_confidence") or {}).get("self", 1.0))
-        self_river_new = (_river_tail(st["rivers"][0], raw_self_river)
-                          if self_river_conf >= RIVER_CONF_MIN else [])
+        river_indices = r.get("river_indices") or {}
+        self_river_indexed = "self" in river_indices
+        if self_river_indexed:
+            self_raw_slots = list(zip(river_indices.get("self") or [], raw_self_river))
+            self_new_slots = self._new_river_slots(self._river_slot_map["self"],
+                                                    self_raw_slots)
+            self_river_new = ([self_new_slots[i] for i in sorted(self_new_slots)]
+                              if self_river_conf >= RIVER_CONF_MIN else [])
+            self_river_seen = (
+                bool(self_new_slots)
+                and self._river_slot_candidate.get("self") == self_new_slots)
+        else:
+            self_river_new = (_river_tail(st["rivers"][0], raw_self_river)
+                              if self_river_conf >= RIVER_CONF_MIN else [])
+            self_river_seen = self._river_candidate.get("self") == raw_self_river
         self_river_grew = bool(self_river_new)
         # 手牌减少必须等牌河真正写进 state 后再接受；牌河新增要连续两帧
         # 一致才提交，不能因为当前 raw OCR 看到一张新弃牌就提前接受少牌。
@@ -172,7 +203,7 @@ class Tracker:
             bool(self_river_new)
             and self_river_conf >= RIVER_CONF_MIN
             and hand_total == 13
-            and self._river_candidate.get("self") == raw_self_river)
+            and self_river_seen)
         self_meld_grew = len(self_melds) > len(st["melds"][0])
         # 副露变化同样要连续两帧一致才提交；提交前不要先接受手牌减少，
         # 否则模型会在「手牌已经变、副露还没进 state」的一帧报手牌不一致。
@@ -245,6 +276,8 @@ class Tracker:
             self._hand = None
             self._hand_candidate = None
             self._river_candidate = {}
+            self._river_slot_map = {s: {} for s in SIDES}
+            self._river_slot_candidate = {}
             self._meld_candidate = {}
             st["riichi"] = [False] * 4
             st["riichi_accepted"] = [False] * 4
@@ -271,30 +304,64 @@ class Tracker:
             new = list(r["rivers"].get(side) or [])
             cur = st["rivers"][k]
             grew = False
-            tail = _river_tail(cur, new)
+            tail = []
             river_conf = float((r.get("rivers_confidence") or {}).get(side, 1.0))
-            if tail and river_conf < RIVER_CONF_MIN:
-                # 动画遮挡/高亮时整条牌河读数不可信；不提交、也不保留候选。
-                tail = []
-                self._river_candidate.pop(side, None)
-            if tail:
-                if state_total in (13, 14):
-                    if self._river_candidate.get(side) == new:
-                        # 自家牌河必须等到手牌降到 13 再和手牌一起提交；
-                        # 否则 LiveModel 会先弃牌、再把尚未消失的手牌当新摸牌。
-                        if k != 0 or state_total == 13:
-                            st["rivers"][k] = cur + tail
-                            self._river_candidate.pop(side, None)
-                            grew = True
+            if side in river_indices:
+                # 槽位是身份：只接受旧牌河之后的槽位；同一槽位 OCR 标签
+                # 抖动、旧槽位漏检/两行换行都不能让整条 raw 被重新追加。
+                if river_conf < RIVER_CONF_MIN:
+                    self._river_slot_candidate.pop(side, None)
+                else:
+                    raw_slots = list(zip(river_indices.get(side) or [], new))
+                    new_slots = self._new_river_slots(self._river_slot_map[side],
+                                                       raw_slots)
+                    if new_slots:
+                        seen = self._river_slot_candidate.get(side) == new_slots
+                        if state_total in (13, 14):
+                            if seen:
+                                # 自家牌河必须等到手牌降到 13 再和手牌
+                                # 一起提交；否则 LiveModel 会先弃牌、再把
+                                # 尚未消失的手牌当新摸牌。
+                                if k != 0 or state_total == 13:
+                                    self._river_slot_map[side].update(new_slots)
+                                    st["rivers"][k] = [
+                                        t for _, t in sorted(
+                                            self._river_slot_map[side].items())]
+                                    self._river_slot_candidate.pop(side, None)
+                                    grew = True
+                                    tail = [new_slots[i] for i in sorted(new_slots)]
+                            else:
+                                self._river_slot_candidate[side] = new_slots
+                        elif self._river_slot_candidate.get(side) != new_slots:
+                            # state 暂时还是 16（副露/手牌尚未同时落定）
+                            # 时也要累计候选，避免互相等待。
+                            self._river_slot_candidate[side] = new_slots
                     else:
-                        self._river_candidate[side] = new
-                elif self._river_candidate.get(side) != new:
-                    # state 暂时还是 16（副露/手牌尚未同时落定）时也要累计
-                    # 牌河候选，否则“先等手牌、牌河等手牌”互相等待，永远
-                    # 提交不了。
-                    self._river_candidate[side] = new
+                        self._river_slot_candidate.pop(side, None)
             else:
-                self._river_candidate.pop(side, None)
+                tail = _river_tail(cur, new)
+                if tail and river_conf < RIVER_CONF_MIN:
+                    # 动画遮挡/高亮时整条牌河读数不可信；不提交、也不保留候选。
+                    tail = []
+                    self._river_candidate.pop(side, None)
+                if tail:
+                    if state_total in (13, 14):
+                        if self._river_candidate.get(side) == new:
+                            # 自家牌河必须等到手牌降到 13 再和手牌一起提交；
+                            # 否则 LiveModel 会先弃牌、再把尚未消失的手牌当新摸牌。
+                            if k != 0 or state_total == 13:
+                                st["rivers"][k] = cur + tail
+                                self._river_candidate.pop(side, None)
+                                grew = True
+                        else:
+                            self._river_candidate[side] = new
+                    elif self._river_candidate.get(side) != new:
+                        # state 暂时还是 16（副露/手牌尚未同时落定）时也要累计
+                        # 牌河候选，否则“先等手牌、牌河等手牌”互相等待，永远
+                        # 提交不了。
+                        self._river_candidate[side] = new
+                else:
+                    self._river_candidate.pop(side, None)
             if grew and tail:
                 st["last_discard"] = tail[-1]
                 st["last_discard_seat"] = k
@@ -397,6 +464,8 @@ class Tracker:
             self._hand = None
             self._hand_candidate = None
             self._river_candidate = {}
+            self._river_slot_map = {s: {} for s in SIDES}
+            self._river_slot_candidate = {}
             self.last_discard_ts = None
             self._after_call = False
         old_scores = list(st.get("scores") or [])
@@ -417,6 +486,7 @@ class Tracker:
         # 若在 OCR 尚未填完初始牌河/副露时启动，模型会把历史弃牌误当成新弃牌。
         st["settled"] = (
             not self._river_candidate
+            and not self._river_slot_candidate
             and not self._meld_candidate
             and self._hand_candidate is None
             and self._pending_drop is None
