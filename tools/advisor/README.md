@@ -199,6 +199,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/advisor/live_overl
 - 牌河按固定槽位号跟踪（`layout.river_slots(..., with_index=True)` → `recognize` 的 `river_indices`）。同一槽位的牌面标签只是读数：已提交槽位的标签抖动、漏检、被鸣走留空都不会被当新弃牌；只有比已提交最大槽位更大的新槽位连续两帧一致才追加。牌河变长换行后 raw 列表会丢槽位，不能再按列表子序列推断新增，否则整条 raw 会被重复追加（曾因此出现幽灵牌河和“第五张 N”）。
 - 自风从桌面中央四角风标中“红色那枚=东家”反推；立直通过第一次单独 -1000 点的分数变化补标记；手牌/牌河/副露/宝牌保留赤五；摸牌会记录 `last_tsumo`/`hand_drawn`。
 - 发牌时局数/本场变化会清空牌河、副露、立直和手牌缓存；新一帧重新识别。
+- 局名牌的场风模板必须按真实 `state.bakaze` 标注：`build_templates` 原先用 `(kyoku-1)//4` 推场风，而 `kyoku` 只有 1..4，结果模板库只有“東”，南风场的“南”被最接近的“東”顶替，悬浮窗一直显示 E1–E4。现在 `kyoku_label()` 使用 `bakaze`（E/S/W/N）生成東/南/西/北，并从本日录制补入南1–4 的模板；`parse_kyoku()` 返回原始汉字，`live.py` 再映射为 E/S/W/N。重建模板库时要确保模板中包含南/西/北。
 - 副露/杠识别仍依赖 OCR 分组，可能跳变；`LiveModel` 从空桌按 mjai 事件重建（中途接入时有副露/立直/杠会等下一局），识别不到目标牌或中途接入的局会停留在等待/错误状态，不退回旧 C 编码器。
 - `live_watch` 的日志在 `tools/advisor/data/live/live_watch.log`，建议历史可选写 `--jsonl`；看门狗日志在 `tools/advisor/data/live/live_guard.log` 和 `C:\Users\Guoch\dsh_sessions\live_overlay_guard.log`。
 

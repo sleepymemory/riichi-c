@@ -126,7 +126,7 @@ def read_raw(arr: np.ndarray, box, rot: float = 0, kind: str = "teal"):
 
 
 def parse_kyoku(text: str):
-    """'東3局' -> ('E', 3)。牌谱 kyoku 从 1 开始（1=東1局）。"""
+    """'東3局' -> ('東', 3)。牌谱 kyoku 从 1 开始（1=東1局）；返回原始场风汉字。"""
     if not text or len(text) < 2:
         return None
     kz = text[0]
@@ -142,6 +142,16 @@ def parse_wall(text: str):
         return None
     v = int(dig)
     return v if 0 <= v <= 70 else None
+
+
+def kyoku_label(stt: dict, ky: int):
+    """返回（场风汉字, 局数 1..4）。场风取状态里的 bakaze，不能用 kyoku 反推。"""
+    bk = stt.get("bakaze") if isinstance(stt, dict) else None
+    if bk in ("E", "S", "W", "N"):
+        kz = "東南西北"["ESWN".index(bk)]
+    else:
+        kz = "東南西北"[((int(ky) - 1) // 4) % 4]
+    return kz, (int(ky) - 1) % 4 + 1
 
 
 def _norm_scores(v):
@@ -383,11 +393,12 @@ def build_templates(session: Path, paipu: Path, out: Path, offset: float = 9.0,
                 acc["wall"].setdefault("余", []).append(bms[0])
                 for bm, ch in zip(bms[1:], text):
                     acc["wall"].setdefault(ch, []).append(bm)
-        # 局数：kyoku 从 1 开始
+        # 局数：kyoku 从 1 开始；场风必须用状态里的 bakaze（E/S/W/N）。
+        # 不能用 (kyoku-1)//4 反推——kyoku 只有 1..4，南场会被误标成東，
+        # 导致模板库永远没有“南”，南风场被识别成东风场。
         ky = stt.get("kyoku")
         if isinstance(ky, (int, float)) and int(ky) >= 1:
-            bakaze = "東南西北"[(int(ky) - 1) // 4]
-            ju = (int(ky) - 1) % 4 + 1
+            bakaze, ju = kyoku_label(stt, int(ky))
             bms, _ = read_raw(arr, BOX_KYOKU, 0, "auto")
             if len(bms) == 3:
                 for bm, ch in zip(bms, (bakaze, str(ju), "局")):
