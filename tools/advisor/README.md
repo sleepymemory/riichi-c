@@ -38,7 +38,10 @@ python3 -m tools.advisor.review --session tools/advisor/data/2026-12-11-a
 **牌谱自动预填（推荐，先跑这个）**
 
 ```bash
-# 1) 对局客户端里把这局牌谱导出成 json
+# 1) 获取这局牌谱 JSON：对局客户端导出，或本机自动抓取（推荐）：
+#    tools/advisor/fetch_paipu_local.py --help
+#    凭据由 read_ms_creds.ps1 通过 stdout 管道传入（不落盘）；
+#    完整流程与依赖重建见 skill `.dsh/skills/majsoul-session/SKILL.md`
 # 2) --me 是你自己的座位（0=东起，按牌谱里的绝对座位）
 python3 -m tools.advisor.pipeline paipu.json --session tools/advisor/data/2026-12-11-a --me 2
 # 看对齐结果没问题后写入 sidecar
