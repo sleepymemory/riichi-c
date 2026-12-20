@@ -43,6 +43,7 @@ python3 -m tools.advisor.review --session tools/advisor/data/2026-12-11-a
 #    /home/process/repo/Mortal/miniconda3/bin/python3 -u tools/advisor/fetch_paipu_edge.py '<分享URL 或 UUID>'
 #    校验：9222 监听进程带 --user-data-dir=C:\Users\Guoch\dsh_edge_prof，
 #    且页面 localStorage.webgl_crash_user_v1 == "121709"；不读凭据、不用主号。
+#    只在抓牌谱时启动小号 Edge，抓完立即关闭该 profile（不常驻）。
 #    完整启动流程/账号约束见 skill `majsoul-session`
 # 2) --me 是你自己的座位（0=东起，按牌谱里的绝对座位）
 python3 -m tools.advisor.pipeline paipu.json --session tools/advisor/data/2026-12-11-a --me 2
@@ -113,7 +114,8 @@ tools/advisor/data/<会话名>/
   在 `tools/advisor/`；`fetch_paipu_edge.py` 会在 Windows `%TEMP%` 缺少或副本不同步时从仓库
   覆盖复制，也可用 `WS_PS1`/`CDP_PS1` 覆盖。Edge 必须带
   `--user-data-dir=C:\Users\Guoch\dsh_edge_prof`、`--remote-debugging-port=9222`，窗口可见/前台
-  并带防遮挡/防节流 flags；启动、录制/悬浮窗与关闭流程见 skill `majsoul-session`。
+  并带防遮挡/防节流 flags；**只在抓牌谱时按需启动，抓完立即关闭该 profile 的全部 Edge 进程，
+  不常驻**。启动、录制/悬浮窗与关闭流程见 skill `majsoul-session`。
 
 ### 模型输入（训练 / 复盘 / 实时统一）
 
