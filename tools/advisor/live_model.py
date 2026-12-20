@@ -246,6 +246,10 @@ class LiveModel:
 
     # ---------------------------------------------------------------- start-up
     def _try_start(self, st: dict[str, Any]) -> bool:
+        # Tracker 的 OCR 两帧确认状态：首次入桌时牌河/副露可能晚一两帧才
+        # 写进 state；必须等候选全部落定后再启动，否则会把历史弃牌当新弃牌。
+        if not st.get("settled", True):
+            return False
         if not (st.get("jikaze") in JIKAZE_IDX and st.get("bakaze") in JIKAZE_IDX):
             return False
         hand = list(st.get("hand") or [])
@@ -389,18 +393,24 @@ class LiveModel:
             new_m = cur["melds"][p]
             if len(new_m) < len(old_m):
                 raise LiveModelError(f"meld count shrank for {SIDES[p]}")
-            # 同数量的 pon→4 张是加杠。
-            for j in range(min(len(old_m), len(new_m))):
-                ok, ot = old_m[j]
-                nk, nt = new_m[j]
-                if (ot and nt and len(ot) == 3 and len(nt) == 4
-                        and len({base(x) for x in nt}) == 1):
+            used_new: set[int] = set()
+            matched_old: set[int] = set()
+            # 1) 加杠：旧 pon 3 张 -> 新 4 张同牌。不能按列表下标比较，
+            #    否则新副露插到前面时旧副露会被误当成新副露重发。
+            for oi, (ok, ot) in enumerate(old_m):
+                if len(ot) != 3 or len({base(x) for x in ot}) != 1:
+                    continue
+                ob = base(ot[0])
+                for ni, (nk, nt) in enumerate(new_m):
+                    if ni in used_new:
+                        continue
+                    if (len(nt) != 4 or len({base(x) for x in nt}) != 1
+                            or base(nt[0]) != ob):
+                        continue
                     added = nt[0]
-                    if len(ot) > 0 and len(nt) > len(ot):
-                        # 找到新增的那一张（通常是 meld 末尾）；按多重集取差。
-                        diff = Counter(base(x) for x in nt) - Counter(base(x) for x in ot)
-                        if diff:
-                            added = next(t for t in nt if base(t) in diff)
+                    diff = Counter(base(x) for x in nt) - Counter(base(x) for x in ot)
+                    if diff:
+                        added = next(t for t in nt if base(t) in diff)
                     if p == 0:
                         model = self._maybe_self_draw_before_meld(
                             st, prev_hand, cur_hand, [added], model, events)
@@ -408,8 +418,32 @@ class LiveModel:
                                        {"type": "kakan", "actor": p, "pai": added,
                                         "consumed": list(ot)})
                     self._no_draw[p] = False
-            # 新增副露
-            for kind, tiles in new_m[len(old_m):]:
+                    used_new.add(ni)
+                    matched_old.add(oi)
+                    break
+            # 2) 已存在的副露：按种类 + 牌多重集匹配身份，允许列表顺序变化。
+            for oi, (ok, ot) in enumerate(old_m):
+                if oi in matched_old:
+                    continue
+                for ni, (nk, nt) in enumerate(new_m):
+                    if ni in used_new:
+                        continue
+                    if len(nt) != len(ot):
+                        continue
+                    if Counter(base(x) for x in ot) != Counter(base(x) for x in nt):
+                        continue
+                    if ok and nk and ok != nk:
+                        continue
+                    used_new.add(ni)
+                    matched_old.add(oi)
+                    break
+            if len(matched_old) != len(old_m):
+                missing = [old_m[oi] for oi in range(len(old_m)) if oi not in matched_old]
+                raise LiveModelError(f"unmatched old meld for {SIDES[p]}: {missing}")
+            # 3) 真正新增的副露。
+            for ni, (kind, tiles) in enumerate(new_m):
+                if ni in used_new:
+                    continue
                 model = self._process_new_meld(
                     st, cur, p, kind, list(tiles), prev_hand, cur_hand, model, events)
         return model
@@ -659,7 +693,9 @@ class LiveModel:
                     x = self._draw_actual(xb, before, red_delta)
                     model = self._emit(model, events,
                                        {"type": "tsumo", "actor": 0, "pai": x})
-                elif n != 0:
+                elif n != 0 or any(v < 0 for v in need.values()):
+                    # 正负相加可能恰好为 0（例如模型手牌 5p，OCR 读成 5m），
+                    # 只判断 n 会静默接受一次换牌；必须把任何缺失都当成错误。
                     raise LiveModelError(f"self river hand delta is {dict(need)} before {tile}")
                 ts = (model.ps.last_self_tsumo == tile)
                 model = self._emit(model, events,

@@ -141,6 +141,29 @@ class TestLiveModel(unittest.TestCase):
             raise unittest.SkipTest(f"libriichi not available: {exc}") from exc
         cls.ModelState = ModelState
 
+    def test_start_waits_for_settled_flag(self):
+        from tools.advisor.live_model import LiveModel
+
+        tr = TrackerLike(0)
+        tr.dora = ["S"]
+        tr.hands[0] = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                       "1p", "2p", "3p", "E"]
+        tr.rivers[2] = ["N", "N"]
+        tr.rivers[1] = ["N"]
+        st = tr.state()
+        st["settled"] = False
+        lm = LiveModel()
+        self.assertFalse(lm.sync(st))
+        self.assertFalse(lm.ready)
+        # OCR 把历史牌河补齐后 settled=True，此时合成开局要把这 3 张 N
+        # 当历史弃牌重放，而不是等启动后把它们再当新弃牌。
+        st["settled"] = True
+        self.assertTrue(lm.sync(st))
+        self.assertTrue(lm.ready)
+        n_discards = [e for e in lm.events
+                      if e.get("type") == "dahai" and e.get("pai") == "N"]
+        self.assertEqual(len(n_discards), 3)
+
     def test_call_events_are_moved_before_self_discard(self):
         from tools.advisor.live_model import LiveModel
 
@@ -155,6 +178,27 @@ class TestLiveModel(unittest.TestCase):
         self.assertEqual([e["type"] for e in tail], ["tsumo", "dahai"])
         self.assertEqual(len(events), 1)
         self.assertEqual(events[-1]["actor"], 3)
+
+    def test_new_meld_emitted_by_identity_not_index(self):
+        from tools.advisor.live_model import LiveModel
+
+        lm = LiveModel()
+        lm.model = object()
+        called = []
+
+        def fake_new_meld(st, cur, p, kind, tiles, prev_hand, cur_hand,
+                          model, events):
+            called.append((p, kind, tuple(tiles)))
+            return model
+
+        lm._process_new_meld = fake_new_meld
+        w = ("pon", ("W", "W", "W"))
+        f = ("pon", ("F", "F", "F"))
+        old = {"melds": [[w], [], [], []]}
+        cur = {"melds": [[f, w], [], [], []]}
+        lm._process_melds({}, old, cur, [], [])
+        # 旧副露 W 仍存在；只应该发出新副露 F，不能按位置把 W 重发。
+        self.assertEqual(called, [(0, "pon", ("F", "F", "F"))])
 
     def test_paipu_replay_masks_match_libriichi(self):
         from tools.advisor.live_model import LiveModel

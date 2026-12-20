@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from tools.advisor import live
+from tools.advisor.live import _river_tail
 
 
 def result(hand, melds=None, self_river=None):
@@ -118,6 +119,33 @@ class TestLivePhase(unittest.TestCase):
         st = tr.update(None)
         self.assertEqual(len(st["melds"][3]), 1)
 
+    def test_meld_rewrite_is_not_committed(self):
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                "1p", "2p", "3p", "4p"]
+        pon = {"type": "pon", "tiles": ["2s", "2s", "2s"]}
+        r = result(hand)
+        r["melds"]["left"] = [pon]
+        tr.rec.recognize = lambda _img: r
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["melds"][3], [pon])
+        # 已提交的副露被 OCR 读成另一组牌时，不能改写 state（模型无法撤回事件）。
+        wrong = result(hand)
+        wrong["melds"]["left"] = [{"type": "pon", "tiles": ["3s", "3s", "3s"]}]
+        tr.rec.recognize = lambda _img: wrong
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["melds"][3], [pon])
+        # pon -> 4 张同牌（加杠）可以提交。
+        kakan = result(hand)
+        kakan["melds"]["left"] = [{"type": "kan", "tiles": ["2s", "2s", "2s", "2s"]}]
+        tr.rec.recognize = lambda _img: kakan
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["melds"][3][0]["tiles"], ["2s", "2s", "2s", "2s"])
+
     def test_self_meld_requires_valid_hand_total(self):
         with mock.patch("tools.advisor.live.Recognizer"):
             tr = live.Tracker()
@@ -140,6 +168,63 @@ class TestLivePhase(unittest.TestCase):
         st = tr.update(None)
         self.assertEqual(len(st["hand"]), 10)
         self.assertEqual([m["type"] for m in st["melds"][0]], ["chi"])
+
+    def test_settled_only_after_initial_rivers_commit(self):
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                "1p", "2p", "3p", "4p"]
+        r = result(hand)
+        # 入桌第一帧：手牌已读到，但别人已有牌河还没完成两帧确认。
+        r["rivers"]["right"] = ["N"]
+        r["rivers"]["top"] = ["N", "N"]
+        tr.rec.recognize = lambda _img: r
+        st = tr.update(None)
+        self.assertEqual(st["rivers"], [[], [], [], []])
+        self.assertFalse(st["settled"])
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][2], ["N", "N"])
+        self.assertTrue(st["settled"])
+
+    def test_called_river_tile_then_new_discard(self):
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                "1p", "2p", "3p", "4p"]
+        r = result(hand)
+        r["rivers"]["left"] = ["W"]
+        tr.rec.recognize = lambda _img: r
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][3], ["W"])
+        # 被鸣走：raw 牌河变空，但 state 保留历史。
+        r["rivers"]["left"] = []
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][3], ["W"])
+        # 新弃牌 F 出现在同位置：必须追加，不能被当成同长度误读吞掉。
+        r["rivers"]["left"] = ["F"]
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][3], ["W", "F"])
+        # 之后 raw 一直只显示 F，不能每帧重复追加。
+        for _ in range(4):
+            st = tr.update(None)
+        self.assertEqual(st["rivers"][3], ["W", "F"])
+
+    def test_river_tail_matches_subsequence(self):
+        cur = ["S", "C", "2p", "1s", "P", "S", "3m", "5p", "3m", "C", "4m"]
+        # OCR 漏读中间几张时，只是 cur 的子序列，没有新牌。
+        self.assertEqual(_river_tail(cur, ["S", "C", "3m", "C", "4m"]), [])
+        # 末尾 7m 不在 cur 中，才是新弃牌。
+        self.assertEqual(
+            _river_tail(cur, ["S", "C", "2p", "1s", "P", "S", "3m", "5p", "7m"]),
+            ["7m"])
+        # 已追加后同一 raw 不再算新牌（防止五张 7m）。
+        self.assertEqual(
+            _river_tail(cur + ["7m"],
+                        ["S", "C", "2p", "1s", "P", "S", "3m", "5p", "7m"]),
+            [])
 
     def test_meld_confidence_does_not_block_draw(self):
         with mock.patch("tools.advisor.live.Recognizer"):
@@ -164,6 +249,127 @@ class TestLivePhase(unittest.TestCase):
         self.assertEqual(len(st["hand"]), 11)
         self.assertEqual(st["hand_drawn"], "E")
         self.assertEqual([m["type"] for m in st["melds"][0]], ["pon"])
+
+
+    def test_low_confidence_river_is_ignored(self):
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                "1p", "2p", "3p", "4p"]
+        # 吃碰杠动画期间 OCR 会把人物/按钮读成牌河：整体置信度很低。
+        r = result(hand)
+        r["rivers"]["top"] = ["9s", "6p", "F", "6p", "C"]
+        r["rivers_confidence"] = {"self": 1.0, "right": 1.0,
+                                  "top": 0.554, "left": 1.0}
+        tr.rec.recognize = lambda _img: r
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][2], [])
+        # 动画结束、读数恢复高置信度后仍可正常提交。
+        r = result(hand)
+        r["rivers"]["top"] = ["9s", "6p", "F", "6p", "C"]
+        r["rivers_confidence"] = {"self": 1.0, "right": 1.0,
+                                  "top": 0.98, "left": 1.0}
+        tr.rec.recognize = lambda _img: r
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][2], ["9s", "6p", "F", "6p", "C"])
+
+        # 自家牌河低置信度时，不能据此提前接受手牌减少。
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        fourteen = hand + ["E"]
+        thirteen = hand
+        tr.rec.recognize = lambda _img: result(fourteen)
+        st = tr.update(None)
+        self.assertEqual(len(st["hand"]), 14)
+        low = result(thirteen, self_river=["E"])
+        low["rivers_confidence"] = {"self": 0.5}
+        tr.rec.recognize = lambda _img: low
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(len(st["hand"]), 14)
+        self.assertEqual(st["rivers"][0], [])
+        ok = result(thirteen, self_river=["E"])
+        ok["rivers_confidence"] = {"self": 0.98}
+        tr.rec.recognize = lambda _img: ok
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(len(st["hand"]), 13)
+        self.assertEqual(st["rivers"][0], ["E"])
+
+    def test_self_river_waits_for_hand_to_drop(self):
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        # 两个副露 + 8 张手牌 = 14（刚摸牌）；弃牌 N 先出现在牌河，
+        # 但手牌还没从 8 降到 7 时不能提交牌河，否则模型会先弃 N 再把
+        # 同一张 N 当成新手牌重新摸到，出现第五张 N。
+        hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m"]
+        melds = [
+            {"type": "pon", "tiles": ["E", "E", "E"]},
+            {"type": "pon", "tiles": ["S", "S", "S"]},
+        ]
+        r = result(hand, melds=melds, self_river=["N"])
+        tr.rec.recognize = lambda _img: r
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(len(st["hand"]), 8)
+        self.assertEqual(len(st["melds"][0]), 2)
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][0], [])
+        self.assertEqual(len(st["hand"]), 8)
+        # 手牌真正减少后，牌河与手牌同帧一起接受。若此时副露恰好有一帧
+        # 误读（手牌已少但副露还没恢复），state 的手牌仍应是 8 张，
+        # 牌河也不能提前提交（否则模型会多见证一张 N）。
+        hand7 = hand[:-1]
+        bad_melds = [melds[0], {"type": "pon", "tiles": ["W", "W", "W"]}]
+        tr.rec.recognize = lambda _img: result(
+            hand7, melds=bad_melds, self_river=["N"])
+        st = tr.update(None)
+        self.assertEqual(len(st["hand"]), 8)
+        self.assertEqual(st["rivers"][0], [])
+        # 副露读数恢复后，手牌减少与弃牌一起提交。
+        tr.rec.recognize = lambda _img: result(hand7, melds=melds, self_river=["N"])
+        st = tr.update(None)
+        self.assertEqual(len(st["hand"]), 7)
+        self.assertEqual(st["rivers"][0], ["N"])
+
+    def test_same_total_hand_swap_requires_event(self):
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                "1p", "2p", "3p", "4p"]
+        tr.rec.recognize = lambda _img: result(hand)
+        st = tr.update(None)
+        self.assertEqual(st["hand"], sorted(hand))
+        # 没有新牌河/副露事件时，同总数的换牌不能只凭两帧相同就写入。
+        wrong = list(hand)
+        wrong[-1] = "E"
+        tr.rec.recognize = lambda _img: result(wrong)
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["hand"], sorted(hand))
+
+    def test_red_five_misread_on_discard_uses_expected_hand(self):
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        fourteen = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                    "1p", "2p", "3p", "5pr", "5s"]
+        tr.rec.recognize = lambda _img: result(fourteen)
+        st = tr.update(None)
+        self.assertEqual(len(st["hand"]), 14)
+        # 真实动作是打出一张 5s；单帧 OCR 把留在手里的 5pr 误读为 5mr。
+        # 正确手牌由「旧手牌 - 弃牌」确定，不能被这帧误读带偏。
+        observed = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                    "1p", "2p", "3p", "5mr"]
+        tr.rec.recognize = lambda _img: result(observed, self_river=["5s"])
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(len(st["hand"]), 13)
+        self.assertEqual(st["rivers"][0], ["5s"])
+        self.assertIn("5pr", st["hand"])
+        self.assertNotIn("5mr", st["hand"])
 
 
 if __name__ == "__main__":
