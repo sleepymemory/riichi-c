@@ -80,9 +80,13 @@ class ModelState:
         self.n_events += 1
         return self.ps.last_cans
 
-    def encode(self) -> tuple[np.ndarray, np.ndarray]:
-        """返回 (obs[1012,34] float32, mask[46] bool)。"""
-        obs, mask = self.ps.encode_obs(self.version, False)
+    def encode(self, kan_select: bool = False) -> tuple[np.ndarray, np.ndarray]:
+        """返回 (obs[1012,34] float32, mask[46] bool)。
+
+        ``kan_select=True`` 是 libriichi 的杠牌选择观察（at_kan_select）；
+        它与普通决策共享模型，mask 的 0..33 是可选杠牌。
+        """
+        obs, mask = self.ps.encode_obs(self.version, bool(kan_select))
         return np.asarray(obs, dtype=np.float32), np.asarray(mask, dtype=bool)
 
     @property

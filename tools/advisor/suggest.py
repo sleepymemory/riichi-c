@@ -71,6 +71,9 @@ def suggest_obs(sess, obs, mask, top: int = 5) -> dict:
 
     obs: [1012,34] float，mask: [46] bool；训练/复盘/实时都应走这里。
     """
+    if isinstance(mask, (bytes, bytearray)):
+        mask = np.frombuffer(mask, dtype=np.uint8)
+    mask = np.asarray(mask, dtype=bool)
     x = np.asarray(obs, dtype=np.float32)[None]
     q = sess.run(None, {sess.get_inputs()[0].name: x})[0][0]
     return pack_advice(q, mask, top=top)

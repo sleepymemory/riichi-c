@@ -87,6 +87,11 @@ tools/advisor/data/<会话名>/
   `vendor/mortal_review.sh`（Mortal 引擎）。牌谱列表提供两个入口：
   `/report?uuid=<uuid>` 用学生模型，`/report?uuid=<uuid>&model=mortal` 用本地 Mortal 模型
   （`build/models/model_v4_20240308_best_min.pth`），两份报告分开缓存。
+- 每日分析页：`/analysis.html`，数据由
+  `PYTHONPATH=. python3 tools/advisor/replay_web/build_analysis.py --date YYYY-MM-DD`
+  生成到 `tools/advisor/data/games/analysis_<yymmdd>.json`；对比需要旧 advice 快照目录
+  `tools/advisor/data/games/prev_<yymmdd>/`，逐局并排显示旧/新编码建议、改对/改错例子和
+  老师一致率（离线实验数据来自同目录的 `analysis_notes_<yymmdd>.json`）。
 - 安装 mjai-reviewer 二进制（仓库不提交，需要 Rust/cargo）：
 
   ```bash

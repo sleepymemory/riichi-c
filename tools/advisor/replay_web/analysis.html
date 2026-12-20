@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>昨日牌局分析 · Mortal C</title>
+<style>
+  :root { --bg:#0b0f0d; --panel:#141a17; --panel2:#0f1512; --line:#2a3530; --text:#e8e2d2; --dim:#8fa398; --gold:#ffd479; --green:#7fc49a; --red:#e56b6f; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:radial-gradient(1200px 700px at 50% -10%, #1a2420, var(--bg)); color:var(--text); font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif; }
+  .wrap { max-width:1100px; margin:0 auto; padding:28px 20px 70px; }
+  a { color:var(--gold); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .nav { display:flex; justify-content:space-between; align-items:center; color:var(--dim); font-size:12.5px; margin-bottom:26px; }
+  .nav .brand { letter-spacing:2px; font-size:11px; }
+  .eyebrow { color:var(--green); font-size:11px; letter-spacing:2px; margin-bottom:8px; }
+  h1 { font-size:28px; margin:0 0 8px; letter-spacing:.3px; }
+  h1 small { font-size:13px; color:var(--dim); font-weight:400; margin-left:10px; }
+  .lead { color:#b8c4bc; font-size:14px; line-height:1.8; margin:10px 0 20px; max-width:820px; }
+  .toolbar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:0 0 24px; padding:12px 14px; background:var(--panel); border:1px solid var(--line); border-radius:12px; }
+  .toolbar label { color:var(--dim); font-size:12.5px; }
+  .toolbar input { background:#0b110e; border:1px solid var(--line); border-radius:8px; color:var(--text); padding:7px 9px; font-family:inherit; }
+  .toolbar button { background:linear-gradient(#3f7a5c,#2f5d46); border:1px solid #4c8a68; color:#f3efe2; border-radius:8px; padding:7px 14px; cursor:pointer; }
+  .toolbar .status { color:var(--dim); font-size:12px; margin-left:auto; }
+  .toolbar .status.err { color:var(--red); }
+  .cards { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:26px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
+  .card .k { color:var(--dim); font-size:11.5px; margin-bottom:8px; }
+  .card .v { font-size:24px; color:var(--gold); font-weight:700; line-height:1.1; }
+  .card .s { color:var(--dim); font-size:11.5px; margin-top:6px; }
+  section { margin:28px 0; }
+  h2 { font-size:16px; margin:0 0 12px; letter-spacing:.4px; }
+  h2 small { color:var(--dim); font-weight:400; font-size:12px; margin-left:8px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px; }
+  .valid { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
+  .vcard { background:var(--panel2); border:1px solid #24302a; border-radius:10px; padding:14px; }
+  .vcard .k { color:var(--dim); font-size:11.5px; }
+  .vcard .v { font-size:22px; color:var(--green); margin:7px 0 4px; font-weight:700; }
+  .vcard .v .arrow { color:var(--dim); font-size:15px; margin:0 4px; }
+  .vcard .f { color:var(--dim); font-size:11px; line-height:1.6; }
+  .note { color:var(--dim); font-size:12px; line-height:1.8; margin-top:14px; }
+  .note b { color:var(--gold); }
+  .changes { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
+  .change { background:var(--panel2); border:1px solid #24302a; border-radius:10px; padding:14px; }
+  .change h3 { font-size:13px; margin:0 0 8px; color:var(--gold); }
+  .change p { color:#b8c4bc; font-size:12px; line-height:1.75; margin:0; }
+  .game { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:16px 18px; margin-bottom:12px; }
+  .ghead { display:flex; justify-content:space-between; gap:16px; align-items:flex-start; }
+  .ghead h3 { margin:0; font-size:14px; line-height:1.6; font-weight:600; }
+  .meta { color:var(--dim); font-size:11px; margin-top:5px; word-break:break-all; }
+  .gres { text-align:right; white-space:nowrap; }
+  .rank { display:inline-block; padding:3px 9px; border-radius:6px; font-size:12px; font-weight:700; margin-right:7px; }
+  .rank.r1 { background:#3d3420; color:var(--gold); border:1px solid #6d5a2e; }
+  .rank.r2 { background:#24322d; color:#bfd5c8; border:1px solid #41594d; }
+  .rank.r3 { background:#2a2621; color:#cfb9a0; border:1px solid #5c4b3b; }
+  .rank.r4 { background:#251c1c; color:#d89a9d; border:1px solid #5b3436; }
+  .points { font-size:19px; font-weight:700; color:var(--green); }
+  .points.neg { color:var(--red); }
+  .gstats { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin:14px 0 10px; }
+  .gstat { background:var(--panel2); border:1px solid #24302a; border-radius:9px; padding:10px 12px; }
+  .gstat .k { color:var(--dim); font-size:11px; }
+  .gstat b { display:block; font-size:14px; margin-top:5px; color:var(--text); font-weight:600; }
+  .gstat b em { font-style:normal; color:var(--gold); }
+  .chips { display:flex; flex-wrap:wrap; gap:7px; margin:4px 0 10px; }
+  .chip { font-size:11px; color:var(--dim); border:1px solid var(--line); border-radius:20px; padding:3px 10px; }
+  .chip b { color:var(--text); }
+  .links { display:flex; flex-wrap:wrap; gap:8px; margin-top:6px; }
+  .btn { display:inline-block; padding:7px 12px; border-radius:8px; font-size:12px; border:1px solid #4c6b5b; color:#eaf2ec; background:#24372e; }
+  .btn.gold { background:var(--gold); color:#10160f; border-color:var(--gold); font-weight:600; }
+  .btn:hover { filter:brightness(1.1); text-decoration:none; }
+  details { margin-top:10px; border-top:1px solid #24302a; padding-top:10px; }
+  summary { cursor:pointer; color:var(--dim); font-size:12px; }
+  table { width:100%; border-collapse:collapse; margin-top:9px; font-size:11.5px; }
+  th { color:var(--dim); text-align:left; font-weight:400; padding:5px 6px; border-bottom:1px solid #24302a; }
+  td { padding:5px 6px; border-bottom:1px solid #1b241f; color:#c7d0ca; }
+  td.bad { color:var(--red); } td.good { color:var(--green); }
+  .lim { color:#b8c4bc; font-size:12px; line-height:1.85; margin:0; padding-left:18px; }
+  .lim li { margin-bottom:6px; }
+  .footer { color:var(--dim); font-size:11px; margin-top:32px; text-align:center; }
+  @media (max-width:800px) { .cards { grid-template-columns:repeat(2,1fr); } .valid,.changes { grid-template-columns:1fr; } .gstats { grid-template-columns:repeat(2,1fr); } h1 { font-size:23px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="nav"><a href="/games.html">← 牌谱列表</a><span class="brand">MORTAL C · DAILY ANALYSIS</span></div>
+  <div class="eyebrow">DAILY REVIEW</div>
+  <h1>昨日牌局分析 <small id="dateLabel"></small></h1>
+  <p class="lead" id="lead">加载中…</p>
+  <div class="toolbar">
+    <label>日期 <input type="date" id="date"></label>
+    <button id="reload">查看</button>
+    <span class="status" id="status"></span>
+  </div>
+  <div id="content"></div>
+  <div class="footer">数据：tools/advisor/data · 分析生成：tools/advisor/replay_web/build_analysis.py</div>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const KIND = { dahai:'打牌', riichi:'立直', chi:'吃', pon:'碰', daiminkan:'大明杠', ankan:'暗杠', kakan:'加杠', hora:'和牌' };
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function pct(h, n) { return n ? (100 * h / n).toFixed(1) + '%' : '—'; }
+function fmtPts(v) { if (v == null) return '—'; return (v >= 0 ? '+' : '') + Number(v).toLocaleString('zh-CN'); }
+function hhmm(t) { t = Number(t); const m = Math.floor(t / 60), s = Math.floor(t % 60); return String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0'); }
+function yesterday() {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit' }).formatToParts(new Date());
+  const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
+  const d = new Date(Date.UTC(Number(map.year), Number(map.month) - 1, Number(map.day)));
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+function topText(d) {
+  if (d.mode === 'call') {
+    const a = d.q_call, b = d.q_pass;
+    return '碰 ' + (a == null ? '—' : Number(a).toFixed(2)) + ' / 过 ' + (b == null ? '—' : Number(b).toFixed(2)) + '（Δ ' + (d.delta == null ? '—' : Number(d.delta).toFixed(2)) + '）';
+  }
+  const t = d.top || [];
+  return t.length ? t.map(x => esc(x[0]) + ' ' + Number(x[1]).toFixed(2)).join(' · ') : '—';
+}
+function actionText(a) { return a == null ? '—' : esc(a); }
+function renderExamples(list, good) {
+  if (!list || !list.length) return '<div class="note">没有例子。</div>';
+  return '<table><thead><tr><th>局/时间</th><th>种类</th><th>实际</th><th>旧编码的选择</th><th>新编码的选择</th><th>旧→新</th></tr></thead><tbody>' +
+    list.map(d => {
+      const old = d.old || {}, nw = d.new || {};
+      return `<tr>
+      <td>${esc(d.kyoku)} 局 ${hhmm(d.t)}</td>
+      <td>${esc(KIND[d.kind] || d.kind)}</td>
+      <td>${actionText(d.actual)}</td>
+      <td class="bad">${topText(old)}<div style="color:var(--dim);font-size:10px">${d.old_ok ? '与人类一致' : '与人类不一致'}</div></td>
+      <td class="good">${topText(nw)}<div style="color:var(--dim);font-size:10px">${d.new_ok ? '与人类一致' : '与人类不一致'}</div></td>
+      <td>${good ? '改对' : '改错'}</td>
+    </tr>`;
+    }).join('') + '</tbody></table>';
+}
+function gameCard(g) {
+  const r = g.result || {};
+  const pts = r.points;
+  const rank = r.rank;
+  const rankCls = rank ? 'r' + Math.min(rank, 4) : 'r4';
+  const players = (g.players || []).map(p => esc(p.name || '?')).join(' · ');
+  const call = g.new.n_call ? `${g.new.hit_call}/${g.new.n_call}` : '—';
+  const oldCall = g.old.n_call ? `${g.old.hit_call}/${g.old.n_call}` : '—';
+  const common = g.common || {};
+  return `<article class="game">
+    <div class="ghead">
+      <div>
+        <h3>${players || g.uuid}</h3>
+        <div class="meta">${esc(g.imported_at || '')} · ${g.steps || '?'} 步 · ${esc(g.uuid)}</div>
+      </div>
+      <div class="gres"><span class="rank ${rankCls}">${rank ? rank + '位' : '—'}</span><span class="points ${pts != null && pts < 0 ? 'neg' : ''}">${fmtPts(pts)}</span></div>
+    </div>
+    <div class="gstats">
+      <div class="gstat"><div class="k">新建议 vs 人类</div><b>${g.new.hit}/${g.new.n} <em>${pct(g.new.hit, g.new.n)}</em></b></div>
+      <div class="gstat"><div class="k">旧编码 vs 人类</div><b>${g.old.hit}/${g.old.n} <em>${pct(g.old.hit, g.old.n)}</em></b></div>
+      <div class="gstat"><div class="k">共同决策</div><b>旧 ${common.old_hit}/${common.n} → 新 ${common.new_hit}/${common.n}</b></div>
+      <div class="gstat"><div class="k">鸣牌建议</div><b>新 ${call} <span style="color:var(--dim);font-size:11px">旧 ${oldCall}</span></b></div>
+    </div>
+    <div class="chips">
+      <span class="chip">新决策 <b>${g.new_decisions}</b></span>
+      <span class="chip">旧决策 <b>${g.old_decisions}</b></span>
+      <span class="chip">新增 <b>${g.new_extra}</b></span>
+      <span class="chip">共同决策中改对 <b>${common.fixed}</b></span>
+      <span class="chip">改错 <b>${common.broken}</b></span>
+      <span class="chip">首选变化 <b>${common.top_changed}</b></span>
+    </div>
+    <div class="links">
+      <a class="btn gold" href="/index.html?uuid=${encodeURIComponent(g.uuid)}">查看回放</a>
+      <a class="btn" href="/report?uuid=${encodeURIComponent(g.uuid)}" target="_blank" rel="noopener">学生模型复盘</a>
+      <a class="btn" href="/report?uuid=${encodeURIComponent(g.uuid)}&model=mortal" target="_blank" rel="noopener">本地 Mortal 复盘</a>
+    </div>
+    <details>
+      <summary>展开共同决策变化（改对 ${common.fixed} / 改错 ${common.broken}）</summary>
+      <div class="note" style="margin-top:8px">下面是当前 libriichi 输入下、与旧 advice 共同覆盖的决策例子。表格最后一列是“新建议是否与人类实际选择一致”；旧选择字段是基线快照，不是重新计算的旧编码。</div>
+      <div class="note" style="margin-top:10px;color:#7fc49a">改对的例子</div>
+      ${renderExamples(g.fixed_examples, true)}
+      <div class="note" style="margin-top:10px;color:#e56b6f">改错的例子</div>
+      ${renderExamples(g.broken_examples, false)}
+    </details>
+  </article>`;
+}
+function render(data) {
+  const s = data.summary, notes = data.notes || {};
+  const ta = notes.teacher_agreement || {};
+  const se = notes.strong_errors || {};
+  const aa = notes.all_actions || {};
+  const hr = notes.human_reference || {};
+  $('#dateLabel').textContent = data.date;
+  $('#lead').textContent = data.date + ' 共 ' + s.games + ' 局。这一页比较的是“旧 bridge 输入”和“统一到 libriichi 输入”之后的建议，以及这些变化和实际牌局的对照。';
+  const head = `<div class="cards">
+    <div class="card"><div class="k">牌局</div><div class="v">${s.games}</div><div class="s">${s.top3} 次前三 · 共 ${s.steps} 步</div></div>
+    <div class="card"><div class="k">总点数</div><div class="v">${fmtPts(s.total_points)}</div><div class="s">所选日期合计</div></div>
+    <div class="card"><div class="k">新建议与人类一致</div><div class="v">${pct(s.new.hit, s.new.n)}</div><div class="s">${s.new.hit}/${s.new.n} 个打牌/立直决策</div></div>
+    <div class="card"><div class="k">新建议鸣牌</div><div class="v">${s.new.n_call ? s.new.hit_call + '/' + s.new.n_call : '—'}</div><div class="s">与人类实际鸣牌一致</div></div>
+  </div>
+  <section>
+    <h2>验证：模型真的更接近老师了吗 <small>不是只换了统计口径</small></h2>
+    <div class="panel">
+      <div class="valid">
+        <div class="vcard"><div class="k">${esc(ta.label || '老师首选一致率')}</div><div class="v">${pct(ta.old_hit, ta.n)}<span class="arrow">→</span>${pct(ta.new_hit, ta.n)}</div><div class="f">${ta.n} 个合法建议决策；同一批决策从旧 bridge 输入改喂 libriichi 输入。${ta.old_hit}/${ta.n} → ${ta.new_hit}/${ta.n}。</div></div>
+        <div class="vcard"><div class="k">${esc(se.label || '强错例修复')}</div><div class="v">${se.fixed} / ${se.n}</div><div class="f">修回人类与两位老师都同意的选择。</div></div>
+        <div class="vcard"><div class="k">${esc(aa.label || '全部动作 vs 老师')}</div><div class="v">${pct(aa.hit, aa.n)}</div><div class="f">${aa.hit}/${aa.n}；两位老师彼此 ${pct(Math.round((aa.teacher_mutual_rate || 0) * aa.n), aa.n)}（约 ${((aa.teacher_mutual_rate || 0) * 100).toFixed(1)}%）。</div></div>
+      </div>
+      <div class="note"><b>与人类实际选择（参考）：</b>旧 advice ${hr.old_hit}/${hr.old_n}（${pct(hr.old_hit, hr.old_n)}）→ 新 advice ${hr.new_hit}/${hr.new_n}（${pct(hr.new_hit, hr.new_n)}）；共同 ${hr.common_n} 个决策：旧 ${hr.common_old_hit} → 新 ${hr.common_new_hit}。${esc(hr.note || '')}</div>
+      <div class="note">新建议比旧建议多覆盖 ${s.new_extra} 个决策${s.old_extra ? '，旧口径独有 ' + s.old_extra + ' 个' : ''}（新 ${s.new_decisions} / 旧 ${s.old_decisions}）。其中不少是旧 bridge 在立直后用空 mask 跳过的打牌决策；旧口径独有的那个是杠后宝牌事件按 libriichi 语义重置 can_discard 而跳过，和训练一致。所以“与人类一致率”不是单一的好坏指标；主指标是上方的老师一致率。</div>
+    </div>
+  </section>
+  <section>
+    <h2>这次分析修了什么</h2>
+    <div class="changes">${(notes.changes || []).map(c => `<div class="change"><h3>${esc(c.title)}</h3><p>${esc(c.body)}</p></div>`).join('')}</div>
+  </section>
+  <section>
+    <h2>逐局</h2>
+    ${(data.games || []).map(gameCard).join('')}
+  </section>
+  <section>
+    <h2>已知限制 <small>影响实时但不影响上面的复盘数字</small></h2>
+    <div class="panel"><ul class="lim">${(notes.limits || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>
+  </section>`;
+  $('#content').innerHTML = head;
+}
+async function load() {
+  const date = $('#date').value;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+  $('#status').className = 'status'; $('#status').textContent = '加载中…';
+  try {
+    const r = await fetch('/api/analysis?date=' + encodeURIComponent(date));
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || '加载失败');
+    render(j);
+    $('#status').textContent = '已加载 ' + j.date;
+  } catch (e) {
+    $('#content').innerHTML = '<div class="panel"><div class="note">' + esc(e.message) + '</div></div>';
+    $('#status').className = 'status err'; $('#status').textContent = e.message;
+  }
+}
+$('#reload').onclick = load;
+$('#date').onchange = load;
+(function init() {
+  const q = new URLSearchParams(location.search).get('date');
+  $('#date').value = q || yesterday();
+  load();
+})();
+</script>
+</body>
+</html>

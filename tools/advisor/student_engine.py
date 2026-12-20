@@ -250,10 +250,23 @@ def _tile_of(label: int) -> str:
     return ("5mr", "5pr", "5sr")[label - 34]
 
 
-def label_event(label: int, me: int, st: dict) -> dict | None:
+def _base_tile(t: str) -> str:
+    return {"5mr": "5m", "5pr": "5p", "5sr": "5s"}.get(t, t)
+
+
+def _red_tile_if_held(t: str, hand: list[str]) -> str:
+    """杠的 pai 若是五万/筒/索且手里有赤五，按 Mortal 的习惯用赤牌。"""
+    red = {"5m": "5mr", "5p": "5pr", "5s": "5sr"}.get(_base_tile(t))
+    return red if red and red in hand else _base_tile(t)
+
+
+def label_event(label: int, me: int, st: dict, model=None,
+                kan_tile: str | None = None) -> dict | None:
     """把 mask label 变成 mjai 动作事件（供 mjai-reviewer 比较）。
 
     st 内部座位是相对 0=自家；mjai 动作事件需要绝对 actor/target。
+    ``model`` 是同一时刻的 libriichi 状态，用于区分 mask 42 的 daiminkan、
+    ankan、kakan（libriichi 的 46 维动作空间里三者共用 42）。
     """
     if label == 45:
         return {"type": "none"}
@@ -272,8 +285,30 @@ def label_event(label: int, me: int, st: dict) -> dict | None:
         return {"type": "pon", "actor": me, "pai": t, "target": target,
                 "consumed": [t, t]}
     if label == 42:
+        # libriichi 的 mask[42] 同时表示大明杠/暗杠/加杠。优先用 libriichi 的
+        # 候选把学生实际选到的杠类型还原出来；否则 mjai-reviewer 会把这个
+        # 动作当成 Ankan，遇到真实 Kakan 时无法匹配。
+        if model is not None:
+            cans = model.ps.last_cans
+            kakan = list(model.ps.kakan_candidates()) if getattr(cans, "can_kakan", False) else []
+            ankan = list(model.ps.ankan_candidates()) if getattr(cans, "can_ankan", False) else []
+            if kakan or ankan:
+                tile = _base_tile(kan_tile) if kan_tile else (kakan or ankan)[0]
+                if tile in kakan:
+                    pai = _red_tile_if_held(tile, st.get("hand") or [])
+                    return {"type": "kakan", "actor": me, "pai": pai,
+                            "consumed": [tile, tile, tile]}
+                if tile in ankan:
+                    return {"type": "ankan", "actor": me, "consumed": [tile] * 4}
+                # kan_select 没有给出具体牌时，退回到第一个候选
+                if kakan:
+                    pai = _red_tile_if_held(kakan[0], st.get("hand") or [])
+                    return {"type": "kakan", "actor": me, "pai": pai,
+                            "consumed": [kakan[0]] * 3}
+                return {"type": "ankan", "actor": me, "consumed": [ankan[0]] * 4}
         t = st.get("last_discard")
-        if t and st["hand"].count(t) >= 3:
+        if t and (st["hand"].count(t) >= 3 or
+                  sum(1 for c in st["hand"] if _base_tile(c) == _base_tile(t)) >= 3):
             return {"type": "daiminkan", "actor": me, "pai": t,
                     "target": target, "consumed": [t, t, t]}
         return None
@@ -345,13 +380,40 @@ def main() -> int:
                     legal = [i for i in range(46) if mask[i]]
                     qs = [float(q[i]) if np.isfinite(q[i]) else 0.0 for i in legal]
                     best = max(legal, key=lambda i: q[i])
-                    ev_out = label_event(best, me, st)
+                    # mjai-reviewer 用 mask[42] 匹配真实杠动作时，暗杠/加杠需要
+                    # meta.kan_select 里的具体牌（Daiminkan 的 label 为 None）。
+                    # 这与 Mortal 的 agent 行为一致：存在 ankan/kakan 候选时附带
+                    # 一次 at_kan_select 编码及对应 q 值。
+                    kan_meta = None
+                    kan_tile = None
+                    cans = model.ps.last_cans
+                    need_kan_select = bool(
+                        getattr(cans, "can_ankan", False) or getattr(cans, "can_kakan", False))
+                    if need_kan_select:
+                        obs_k, mask_k = model.encode(True)
+                        kan_bits = 0
+                        for i, v in enumerate(mask_k):
+                            if v:
+                                kan_bits |= 1 << i
+                        kan_legal = [i for i in range(46) if mask_k[i]]
+                        if kan_legal:
+                            qk = sess.run(None, {sess.get_inputs()[0].name: obs_k[None]})[0][0]
+                            kan_qs = [float(qk[i]) if np.isfinite(qk[i]) else 0.0
+                                      for i in kan_legal]
+                            kan_meta = {"mask_bits": kan_bits, "q_values": kan_qs}
+                            if best == 42:
+                                tiles = [i for i in kan_legal if i < 34]
+                                if tiles:
+                                    kan_tile = _tile_of(max(tiles, key=lambda i: qk[i]))
+                    ev_out = label_event(best, me, st, model=model, kan_tile=kan_tile)
                     if best in (43, 44):
                         tr.turn = "idle"
                     cnt = hand_counts(st["hand"])
                     sh = max(0, shanten_std(cnt, len(st["melds"][0])))  # -1(和了) 按听牌算
                     meta = {"mask_bits": bits, "q_values": qs, "shanten": sh,
                             "at_furiten": False}
+                    if kan_meta is not None:
+                        meta["kan_select"] = kan_meta
             except Exception as e:  # noqa: BLE001
                 print(f"student_engine: {e}", file=sys.stderr, flush=True)
                 if os.environ.get("SE_DUMP"):
@@ -402,4 +464,16 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        # mjai-reviewer 读完最后一行后可能先关闭 stdin；这里仍在写结尾的
+        # model_tag 时就会触发 BrokenPipe。这是正常收尾，不应让外层误以为
+        # 学生引擎失败而回退到 Mortal。
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+            os.close(devnull)
+        except OSError:
+            pass
+        sys.exit(0)

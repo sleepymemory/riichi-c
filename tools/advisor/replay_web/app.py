@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 import uuid as uuidlib
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import urlparse, parse_qs
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -289,6 +289,29 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             idx = load_index()
             rows = sorted(idx.values(), key=lambda m: m.get("imported_at", ""), reverse=True)
             self._json(rows)
+            return
+        if u.path == "/api/analysis":
+            q = parse_qs(u.query)
+            date = (q.get("date") or [""])[0].strip()
+            if not date:
+                date = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+                self._json({"error": "date must be YYYY-MM-DD"}, 400)
+                return
+            try:
+                day = datetime.strptime(date, "%Y-%m-%d")
+            except ValueError:
+                self._json({"error": "invalid date"}, 400)
+                return
+            p = os.path.join(GAMES_DIR, "analysis_" + day.strftime("%y%m%d") + ".json")
+            if not os.path.exists(p):
+                self._json({"error": "还没有 " + date + " 的分析数据，请先生成 advice 和 analysis 文件"}, 404)
+                return
+            try:
+                with open(p, encoding="utf-8") as f:
+                    self._json(json.load(f))
+            except Exception as e:  # noqa: BLE001
+                self._json({"error": str(e)}, 500)
             return
         if u.path == "/api/game":
             q = parse_qs(u.query)

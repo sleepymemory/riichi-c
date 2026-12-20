@@ -31,11 +31,15 @@
   .row .mr.alt { background:#4b6b5b; color:#f3efe2; border:1px solid #6b8f7b; }
   .row .tag b { color:var(--gold); font-weight:600; }
   .empty { color:var(--dim); font-size:13px; padding:20px 0; }
+  .daylink { margin:8px 0 0; font-size:12.5px; }
+  .daylink a { color:var(--gold); text-decoration:none; }
+  .daylink a:hover { text-decoration:underline; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>牌谱复盘 <small>雀魂 · Mortal C · 只读</small></h1>
+  <p class="daylink"><a href="/analysis.html">查看昨日牌局分析 →</a></p>
   <div class="import">
     <input id="url" placeholder="粘贴雀魂牌谱链接：https://game.maj-soul.com/1/?paipu=...">
     <button id="go">导入分析</button>
