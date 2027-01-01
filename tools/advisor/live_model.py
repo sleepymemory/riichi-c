@@ -14,6 +14,7 @@ mjai 事件流：
 """
 from __future__ import annotations
 
+import copy
 from collections import Counter
 from typing import Any
 
@@ -38,6 +39,10 @@ class LiveModelError(RuntimeError):
 
 def base(tile: str) -> str:
     return AKA.get(str(tile), str(tile))
+
+
+def _fifth_tile_error(exc: BaseException) -> bool:
+    return "attempt to witness the fifth" in str(exc)
 
 
 def _river_tiles(seq) -> list[str]:
@@ -182,7 +187,14 @@ class LiveModel:
 
     # ------------------------------------------------------------------- sync
     def sync(self, st: dict[str, Any]) -> bool:
-        """同步一帧 Tracker 状态；成功返回 True。"""
+        """同步一帧 Tracker 状态；成功返回 True。
+
+        单帧 OCR 误读造成的矛盾事件不能丢掉已经建好的模型：增量同步失败时
+        把事件流、模型和内部状态回滚到本帧之前，保留上一帧已同步的状态，
+        下一帧继续尝试（下一帧开头会清掉 ``error``）。因此失败帧返回 False
+        且 ``error`` 非空，但 ``ready`` 仍可为 True，调用方可继续用上一帧的
+        模型给出建议。
+        """
         self.error = None
         if not st:
             return self.ready
@@ -200,16 +212,32 @@ class LiveModel:
 
             cur = _snapshot(st)
             if self._changed(st, cur):
-                self._sync_incremental(st, cur)
-                self._check_hand(cur)
+                saved_events = copy.deepcopy(self.events)
+                saved_no_draw = list(self._no_draw)
+                saved_riichi_done = list(self._riichi_done)
+                saved_riichi_pending = dict(self._riichi_pending)
+                saved_warnings = list(self.warnings)
+                try:
+                    self._sync_incremental(st, cur)
+                    self._check_hand(cur)
+                except Exception:
+                    self.events = saved_events
+                    self.model = self._replay(self.events)
+                    self._no_draw = saved_no_draw
+                    self._riichi_done = saved_riichi_done
+                    self._riichi_pending = saved_riichi_pending
+                    self.warnings = saved_warnings
+                    self.ready = True
+                    raise
             self.prev = cur
             return True
         except Exception as exc:  # noqa: BLE001
             err = f"{type(exc).__name__}: {exc}"
-            # 丢掉这次不完整的事件序列；下一帧会尝试从当前可见状态重新开始。
-            self.reset()
+            if self.model is None or not self.ready:
+                # 还没建好模型（开局/换局重建失败）：仍然清空，等下一帧重试。
+                self.reset()
+                self.round_key = self._round_key_of(st)
             self.error = err
-            self.round_key = self._round_key_of(st)
             return False
 
     def encode(self):
@@ -443,12 +471,27 @@ class LiveModel:
             if len(matched_old) != len(old_m):
                 missing = [old_m[oi] for oi in range(len(old_m)) if oi not in matched_old]
                 raise LiveModelError(f"unmatched old meld for {SIDES[p]}: {missing}")
-            # 3) 真正新增的副露。
+            # 3) 真正新增的副露。对手的副露若无法映射（找不到被鸣弃牌、
+            #    第 5 张同牌等 OCR 误读），跳过这一副露并保留模型，不能
+            #    让一次错识别把整局模型重置掉。
             for ni, (kind, tiles) in enumerate(new_m):
                 if ni in used_new:
                     continue
-                model = self._process_new_meld(
-                    st, cur, p, kind, list(tiles), prev_hand, cur_hand, model, events)
+                if p == 0:
+                    model = self._process_new_meld(
+                        st, cur, p, kind, list(tiles), prev_hand, cur_hand, model, events)
+                    continue
+                saved_events = copy.deepcopy(events)
+                saved_no_draw = list(self._no_draw)
+                try:
+                    model = self._process_new_meld(
+                        st, cur, p, kind, list(tiles), prev_hand, cur_hand, model, events)
+                except (LiveModelError, RuntimeError) as exc:
+                    events[:] = saved_events
+                    model = self._replay(events)
+                    self._no_draw = saved_no_draw
+                    self.warnings.append(
+                        f"ignored unverifiable meld for {SIDES[p]}: {exc}")
         return model
 
     def _ps_red_count(self, model=None) -> int:
@@ -484,22 +527,24 @@ class LiveModel:
 
     def _called_tile(self, st, cur, actor, target, meld_tiles):
         bases = {base(t) for t in meld_tiles}
-        candidates = []
-        # Tracker 的 last_discard 在鸣牌后仍指向被鸣的那张；优先用它。
+        river = cur["rivers"][target]
+        # Tracker 的 last_discard 在鸣牌后仍优先指向被鸣的那张；但 OCR 提交
+        # 有延迟，last_discard 可能已经变成之后的弃牌，所以还要扫描牌河。
         if st.get("last_discard_seat") == target and st.get("last_discard"):
-            candidates.append(str(st["last_discard"]))
-        # 牌河只增不减，被鸣的牌留在 target 的河里；取最后一张匹配牌。
-        for tile in reversed(cur["rivers"][target]):
-            candidates.append(tile)
-            break
-        for tile in reversed(cur["rivers"][target]):
-            if base(tile) in bases:
-                candidates.append(tile)
-                break
-        for c in candidates:
-            if base(c) in bases:
-                return c
-        raise LiveModelError(f"cannot determine called tile for {SIDES[actor]} from {SIDES[target]}: {candidates}")
+            last = str(st["last_discard"])
+            if base(last) in bases:
+                return last
+        # 牌河只增不减，被鸣的牌留在 target 的河里且同牌可能有重复。优先
+        # 最近一张同牌；若副露里含赤牌，则取河里的那张赤牌（颜色必须精确）。
+        matches = [t for t in reversed(river) if base(t) in bases]
+        for tile in matches:
+            if tile in meld_tiles:
+                return tile
+        if matches:
+            return matches[0]
+        raise LiveModelError(
+            f"cannot determine called tile for {SIDES[actor]} from {SIDES[target]}: "
+            f"meld={list(meld_tiles)} river_tail={list(reversed(river))[:5]}")
 
     def _consumed_for_self(self, prev_hand, meld_tiles, called):
         """从上一手牌中选出真实的 consumed 牌（含赤牌），保持手牌计数。"""
@@ -549,6 +594,11 @@ class LiveModel:
                 return target
             if (target == seat and st.get("last_discard")
                     and base(str(st["last_discard"])) in bases):
+                return target
+        # 弃牌到鸣牌的 OCR 提交常晚一两帧：被鸣的牌可能不是该家河里的最后
+        # 一张，但牌河保留完整历史，所以再全程找一遍再认为无法确定。
+        for target in candidates:
+            if any(base(t) in bases for t in reversed(cur["rivers"][target])):
                 return target
         if candidates:
             return candidates[0]
@@ -753,37 +803,52 @@ class LiveModel:
             model = self._replay(events)
         for idx, _ord, p, tile in entries:
             if p == 0:
+                pending_self_tsumo = deferred_tsumo
                 deferred_tsumo = None
-                # 用牌数判断是否还缺一张摸牌，而不是 last_cans.can_discard：
-                # 杠后的 Dora、对手动作等 announce 事件会把 last_cans 清零，
-                # 但自家仍持有刚摸的牌，下一步是直接弃牌而不是再摸一张。
-                hand = list(cur["hand"])
-                before = hand + [tile]
-                have = _ps_counts(model.ps)
-                want = Counter(base(t) for t in before)
-                need = want - have
-                if have - want:
-                    fixed = self._repair_self_need(events, model, before)
-                    if fixed is None:
-                        raise LiveModelError(
-                            f"self river hand delta is {dict(need)} "
-                            f"(missing {dict(have - want)}) before {tile}")
-                    model, need = fixed
-                n = sum(need.values())
-                if n == 1:
-                    xb = next(k for k, v in need.items() if v)
-                    red_delta = _red_count(before) - self._ps_red_count(model)
-                    x = self._draw_actual(xb, before, red_delta)
+                before_len = len(events)
+                try:
+                    # 用牌数判断是否还缺一张摸牌，而不是 last_cans.can_discard：
+                    # 杠后的 Dora、对手动作等 announce 事件会把 last_cans 清零，
+                    # 但自家仍持有刚摸的牌，下一步是直接弃牌而不是再摸一张。
+                    hand = list(cur["hand"])
+                    before = hand + [tile]
+                    have = _ps_counts(model.ps)
+                    want = Counter(base(t) for t in before)
+                    need = want - have
+                    if have - want:
+                        fixed = self._repair_self_need(events, model, before)
+                        if fixed is None:
+                            raise LiveModelError(
+                                f"self river hand delta is {dict(need)} "
+                                f"(missing {dict(have - want)}) before {tile}")
+                        model, need = fixed
+                    n = sum(need.values())
+                    if n == 1:
+                        xb = next(k for k, v in need.items() if v)
+                        red_delta = _red_count(before) - self._ps_red_count(model)
+                        x = self._draw_actual(xb, before, red_delta)
+                        model = self._emit(model, events,
+                                           {"type": "tsumo", "actor": 0, "pai": x})
+                    elif n != 0:
+                        raise LiveModelError(f"self river hand delta is {dict(need)} before {tile}")
+                    ts = (model.ps.last_self_tsumo == tile)
                     model = self._emit(model, events,
-                                       {"type": "tsumo", "actor": 0, "pai": x})
-                elif n != 0:
-                    raise LiveModelError(f"self river hand delta is {dict(need)} before {tile}")
-                ts = (model.ps.last_self_tsumo == tile)
-                model = self._emit(model, events,
-                                   {"type": "dahai", "actor": 0, "pai": tile,
-                                    "tsumogiri": bool(ts)})
+                                       {"type": "dahai", "actor": 0, "pai": tile,
+                                        "tsumogiri": bool(ts)})
+                except RuntimeError as exc:
+                    # 自家牌河也可能被 OCR 提交成第 5 张同牌；丢掉这一条
+                    # 坏弃牌（包括它前面的推断摸牌），保留其余事件。
+                    if not _fifth_tile_error(exc):
+                        raise
+                    del events[before_len:]
+                    model = self._replay(events)
+                    deferred_tsumo = pending_self_tsumo
+                    self.warnings.append(
+                        f"ignored duplicate river tile {tile} for {SIDES[p]}")
             else:
-                if not self._no_draw[p]:
+                was_no_draw = self._no_draw[p]
+                before_len = len(events)
+                if not was_no_draw:
                     model = self._emit(model, events,
                                        {"type": "tsumo", "actor": p, "pai": "?"})
                 self._no_draw[p] = False
@@ -793,11 +858,13 @@ class LiveModel:
                                         "tsumogiri": False})
                 except RuntimeError as exc:
                     # 对手牌河偶尔被 OCR 提交成第 5 张同牌（标签误读）；模型
-                    # 无法见证这种牌，但也不能因此整局停掉建议。跳过这一次
-                    # 弃牌事件，从已成功的事件流重建模型后继续。
-                    if "attempt to witness the fifth" not in str(exc):
+                    # 无法见证这种牌，但也不能因此整局停掉建议。p 的弃牌和
+                    # 为它补的摸牌一起跳过，从已成功的事件流重建模型后继续。
+                    if not _fifth_tile_error(exc):
                         raise
+                    del events[before_len:]
                     model = self._replay(events)
+                    self._no_draw[p] = was_no_draw
                     self.warnings.append(
                         f"ignored duplicate river tile {tile} for {SIDES[p]}")
         if deferred_tsumo is not None:

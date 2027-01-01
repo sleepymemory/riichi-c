@@ -145,6 +145,15 @@ def pick_one_action(adv: dict, include_discard: bool = True):
     return [name, round(q, 3)]
 
 
+def riichi_paused(state: dict) -> bool:
+    """自己已经立直：停止输出牌建议（悬浮窗只显示 riichi 状态）。
+
+    只看自家 ``riichi[0]``；别家立直不影响自家后续摸打建议。
+    """
+    riichi = state.get("riichi") or [False] * 4
+    return bool(riichi[0])
+
+
 def make_payload(status: str, tr: Tracker | None, frame: Path | None, frame_ms, session: str,
                  top=None, special=None, warnings=None, extra: str = "",
                  legal_calls=None) -> dict:
@@ -224,6 +233,10 @@ def main(argv=None) -> int:
         if not res.get("table"):
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra="not a table frame")
+        elif riichi_paused(state):
+            # 自己已经立直：自动摸切/后续决策不再调度模型，悬浮窗只显示状态。
+            payload = make_payload("riichi", tr, frame, frame_ms, session, warnings=warnings,
+                                   extra="riichi declared; model paused")
         elif total not in (13, 14):
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra=f"hand+meld={total}, not 13/14")

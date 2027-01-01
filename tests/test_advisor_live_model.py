@@ -383,6 +383,155 @@ class TestLiveModel(unittest.TestCase):
                 return
         self.fail("no delayed opponent discard case in test game")
 
+    def _replay_until_ready(self, lm, sim, doc, predicate=None):
+        """回放到模型就绪（可选额外条件）的状态；返回该状态快照。"""
+        import copy
+
+        for ev in doc.mjai:
+            sim.update(ev)
+            if lm.sync(sim.state()) and lm.ready and (predicate is None or predicate(sim)):
+                return copy.deepcopy(sim.state())
+        self.fail("model never became ready")
+
+    def test_called_tile_uses_river_history_duplicates_and_red(self):
+        """牌河有同牌重复/被鸣牌仍是历史时也能确定被鸣的牌。"""
+        from tools.advisor.live_model import LiveModel, LiveModelError
+
+        lm = LiveModel()
+        cur = {"rivers": [[], [], ["9m", "9m"], []]}
+        self.assertEqual(
+            lm._called_tile({"last_discard": "9m", "last_discard_seat": 2},
+                            cur, 1, 2, ["9m", "9m", "9m"]),
+            "9m",
+        )
+        # 赤牌必须按颜色精确匹配。
+        cur = {"rivers": [[], [], ["5m", "5mr"], []]}
+        self.assertEqual(
+            lm._called_tile({"last_discard": "5mr", "last_discard_seat": 2},
+                            cur, 1, 2, ["5mr", "5mr", "5mr"]),
+            "5mr",
+        )
+        self.assertEqual(
+            lm._called_tile({}, {"rivers": [[], [], [], ["3m"]]}, 1, 3,
+                            ["3m", "3m", "3m"]),
+            "3m",
+        )
+        with self.assertRaises(LiveModelError):
+            lm._called_tile({}, {"rivers": [[], [], [], []]}, 1, 3,
+                            ["3m", "3m", "3m"])
+
+    def test_unverifiable_meld_is_skipped_without_losing_model(self):
+        """对手副露里的被鸣牌不在牌河时，跳过该副露而不是整局丢同步。"""
+        from tools.advisor.live_model import LiveModel
+
+        me = 2
+        path = (Path(__file__).resolve().parents[1] / "tools" / "advisor" / "data"
+                / "paipu" / "261219-d40cb240-517b-4b36-b10d-694fd5c2a91f.json")
+        doc = paipu.load(str(path), me)
+        lm = LiveModel()
+        sim = TrackerLike(me)
+        self._replay_until_ready(
+            lm, sim, doc,
+            lambda s: any(s.rivers[p] for p in range(4) if p != me))
+        st = sim.state()
+        river_bases = {base(t) for r in st["rivers"] for t in r}
+        tile = next(t for t in ALL_TILES if base(t) not in river_bases)
+        st["melds"][1].append({"type": "pon", "tiles": [tile] * 3})
+        self.assertTrue(lm.sync(st), lm.error)
+        self.assertTrue(lm.ready)
+        self.assertIsNone(lm.error)
+        self.assertTrue(any("ignored unverifiable meld" in w for w in lm.warnings),
+                        lm.warnings)
+        self.assertFalse(any(e.get("type") in ("chi", "pon", "daiminkan")
+                             for e in lm.events))
+        # 该 OCR 状态持续存在时下一帧仍正常同步（不因反复重试而报错）。
+        self.assertTrue(lm.sync(st), lm.error)
+        self.assertIsNone(lm.error)
+        self.assertTrue(lm.ready)
+
+    def test_bad_frame_rolls_back_and_next_frame_recovers(self):
+        """增量同步失败只丢弃本帧，模型/事件流/prev 保留并可继续给建议。"""
+        import copy
+        from tools.advisor.live_model import LiveModel
+
+        me = 2
+        path = (Path(__file__).resolve().parents[1] / "tools" / "advisor" / "data"
+                / "paipu" / "261219-d40cb240-517b-4b36-b10d-694fd5c2a91f.json")
+        doc = paipu.load(str(path), me)
+        lm = LiveModel()
+        sim = TrackerLike(me)
+        st0 = self._replay_until_ready(lm, sim, doc)
+        before_events = copy.deepcopy(lm.events)
+        before_prev = copy.deepcopy(lm.prev)
+        st = copy.deepcopy(st0)
+        hand = list(st["hand"])
+        visible = Counter(base(t) for t in hand)
+        visible.update(base(t) for r in st["rivers"] for t in r)
+        visible.update(base(t) for ms in st["melds"] for m in ms for t in m["tiles"])
+        visible.update(base(t) for t in st["dora"])
+        fresh = [t for t in ALL_TILES
+                 if base(t) not in visible and not base(t).endswith("r")]
+        old = [hand[0], hand[1]]
+        for i, t in enumerate(fresh[:2]):
+            hand[hand.index(old[i])] = t
+        st["hand"] = hand
+        self.assertFalse(lm.sync(st))
+        self.assertIsNotNone(lm.error)
+        self.assertTrue(lm.ready)
+        self.assertIsNotNone(lm.model)
+        self.assertEqual(lm.events, before_events)
+        self.assertEqual(lm.prev, before_prev)
+        # 下一帧恢复正确状态，error 应被清掉并继续输出建议。
+        self.assertTrue(lm.sync(st0), lm.error)
+        self.assertIsNone(lm.error)
+        self.assertTrue(lm.ready)
+        obs, mask = lm.encode()
+        self.assertEqual(len(mask), 46)
+
+    def test_fifth_river_tile_is_skipped_without_losing_model(self):
+        """对手牌河 OCR 多出一张第 5 张同牌时，跳过该弃牌并保留模型。"""
+        import copy
+        from tools.advisor.live_model import LiveModel
+
+        me = 2
+        path = (Path(__file__).resolve().parents[1] / "tools" / "advisor" / "data"
+                / "paipu" / "261219-d40cb240-517b-4b36-b10d-694fd5c2a91f.json")
+        doc = paipu.load(str(path), me)
+        lm = LiveModel()
+        sim = TrackerLike(me)
+        self._replay_until_ready(lm, sim, doc)
+        st = sim.state()
+        visible = {base(t) for t in st["hand"]}
+        visible.update(base(t) for r in st["rivers"] for t in r)
+        visible.update(base(t) for ms in st["melds"]
+                       for m in ms for t in m["tiles"])
+        visible.update(base(t) for t in st["dora"])
+        fifth = next(t for t in ALL_TILES
+                     if base(t) not in visible and base(t) not in ("5m", "5p", "5s"))
+        p = next(p for p in range(4) if p != me)
+        # 先让模型合法看到 4 张，再追加 OCR 误读出的第 5 张。
+        sim.rivers[p].extend([fifth] * 4)
+        self.assertTrue(lm.sync(sim.state()), lm.error)
+        self.assertTrue(lm.ready)
+        self.assertIsNone(lm.error)
+        before_dahai = sum(1 for e in lm.events if e.get("type") == "dahai"
+                           and e.get("pai") == fifth)
+        self.assertEqual(before_dahai, 4)
+        sim.rivers[p].append(fifth)
+        self.assertTrue(lm.sync(sim.state()), lm.error)
+        self.assertTrue(lm.ready)
+        self.assertIsNone(lm.error)
+        self.assertTrue(
+            any("ignored duplicate river tile" in w for w in lm.warnings),
+            lm.warnings,
+        )
+        # 坏的那张第 5 张弃牌没有进入事件流，先前 4 张保留。
+        self.assertEqual(
+            sum(1 for e in lm.events if e.get("type") == "dahai"
+                and e.get("pai") == fifth),
+            before_dahai,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

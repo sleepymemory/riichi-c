@@ -153,7 +153,7 @@ tools/advisor/data/<会话名>/
   `bridge.encode_state` 作为正常路径；`suggest.suggest_state` 仅保留作旧接口兼容。
 - `advice.py` 直接回放 `paipu.mjai`；`live_model.py` 把 OCR `Tracker` 的可见状态增量重建成
   mjai 事件再喂给 libriichi。开局从空桌开始；若中途接入但当前局无副露/立直/杠，会用可见牌河
-  合成无鸣牌历史；已有副露/立直/杠的中途局面等下一局再初始化（避免给出 OOD 建议）。
+  合成无鸣牌历史；已有副露/立直/杠的中途局面等下一局再初始化（避免给出 OOD 建议）；已初始化的模型之后遇到单帧坏事件会回滚保留，不再整局失步。
 - 已知视觉限制：
   * 摸切/手切（`tsumogiri`/`is_tedashi`）：单帧 OCR 看不到对手的弃牌是否摸切。当前实时填法为：
     自家按 `last_self_tsumo` 判断真实摸切/手切；对手及吃/碰后的弃牌一律按手切
@@ -169,7 +169,7 @@ tools/advisor/data/<会话名>/
   悄悄退回旧编码器。
 - `compare_live.py` 也改为使用 `advice.compute` 的 libriichi 建议；`embed_session.py`/`review.py` 中仍保留 C bridge 编码，
   仅用于历史标注/编码校验，不参与训练、复盘或实时推理。
-- 单元测试：`python3 -m unittest tests.test_advisor_live_model tests.test_advisor_live_phase tests.test_advisor_paipu tests.test_advisor_fetch_edge -v`
+- 单元测试：`python3 -m unittest tests.test_advisor_live_model tests.test_advisor_live_phase tests.test_advisor_live_watch tests.test_advisor_paipu tests.test_advisor_fetch_edge -v`
   （其中 libriichi 用例在缺少 Mortal 构建时跳过）。
 
 ### 对手摸切/手切被全部 mask 时的切牌变化（反事实实验）
@@ -236,8 +236,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/advisor/live_overl
 - 只在「自己合计 14 张牌（含副露）」时显示一个最终建议（合法弃牌/立直/和了等里 q 最大者）；其余时刻显示 waiting / waiting_turn。悬浮窗不再列出 top-k 备选。
 - `live.Tracker` 的 phase 仅保留作兼容/展示字段（14 张普通摸牌为 0，吃碰后直接出牌为 1）；实时决策已由 libriichi 的 `last_cans` 与合法动作 mask 决定，不再依赖 C 侧的 phase 规则。
 - 识别到别家牌河新增一张弃牌后的 8 秒内、自己手牌 13 张且合计合法时，会显示 `call` 窗口。窗口显示模型对「碰/吃/杠/和了/过」的首选（过也是正常建议），`legal_calls` 附带当前合法鸣牌列表（吃/碰/杠/和了），悬浮窗的 CALL WINDOW 行也会显示；这是视觉触发的建议，不读取游戏按钮。可鸣牌时牌河里的弃牌会放大并带绿色光晕，牌河牌面检测用更窄的近白阈值避免把光晕并进 crop 导致把 6p 误读成 5s/F、进而识别不到碰。
-- 自己立直后仍继续调度模型：声明立直的那一巡显示立直建议，之后每次摸牌（14 张）显示摸切/手切建议；若模型此时没有合法动作（状态过渡中）则显示 `waiting_turn`，不会出现空 top 的 `advice`。
-- 对手牌河偶尔被 OCR 提交成同一张牌的第 5 张（标签误读）时，`LiveModel` 跳过这一次对手弃牌事件并从已成功的事件流重建模型，记录 `ignored duplicate river tile ...` warning，避免整局停在 `model not synchronized`。
+- 自己立直（`state["riichi"][0]`）后不再调度模型、不再输出建议：声明立直的那一巡仍显示立直建议，之后 `live_watch` 在同步状态后直接输出 `riichi` 状态（`riichi declared; model paused`），悬浮窗只显示状态。别家立直不影响自己的建议。
+- 牌河偶尔被 OCR 提交成同一张牌的第 5 张（标签误读）时，`LiveModel` 跳过这一次弃牌事件（自家/对手都适用），从已成功的事件流重建模型并记录 `ignored duplicate river tile ...` warning。副露读到的牌在牌河历史里找不到唯一来源（如牌河同牌重复/被鸣走导致无法确定、或牌河历史里根本没有这张牌）时跳过这组副露并记 `ignored unverifiable meld ...` warning，不再让整个模型报错失步。
+- 单帧事件错误回滚：`LiveModel.sync()` 对已启动的模型按本帧增量事件推进，若 libriichi 报错（如手牌/牌河不一致、`cannot determine called tile`），删除本帧新增事件、从上一帧已成功的事件流重建模型，保留模型可用（`ready` 不变）；这一帧的坏事件被跳过，下一帧继续对照 OCR 状态推进并清空 `error`。只有非增量错误才会重置模型并等待下一局。
 - 录制默认 250ms/帧（原来 500ms），用于覆盖摸牌/弃牌动画；手牌从 14→13 时，如果牌河或副露还没变化，先保留上一帧的 14 张手牌，避免动画过渡帧让建议消失。
 - 实时状态的牌河修改必须连续两帧一致才采纳（避免发牌/摸牌动画里的 `8s×4`、`F×4` 假牌河永久留在状态里）；副露变化和摸牌增加也按两帧确认，避免“手牌已减、副露/牌河尚未提交”的过渡帧把模型带偏。
 - 吃/碰/杠的大动画会让人物、按钮被识别成牌河：整条牌河置信度低于 `RIVER_CONF_MIN=0.72` 的帧直接丢弃。自家牌河还必须等**实际写入 state 的手牌+副露**降到合计 13 张后才和手牌一起提交；副露读数闪烁期间不能用原始 OCR 张数提前提交，否则 `LiveModel` 会先弃牌、再把旧手牌多出的一张当成新摸牌，报“第五张同牌”。
@@ -249,7 +250,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/advisor/live_overl
 - 自风从桌面中央四角风标中“红色那枚=东家”反推；立直通过第一次单独 -1000 点的分数变化补标记；手牌/牌河/副露/宝牌保留赤五；摸牌会记录 `last_tsumo`/`hand_drawn`。
 - 发牌时局数/本场变化会清空牌河、副露、立直和手牌缓存；新一帧重新识别。
 - 局名牌的场风模板必须按真实 `state.bakaze` 标注：`build_templates` 原先用 `(kyoku-1)//4` 推场风，而 `kyoku` 只有 1..4，结果模板库只有“東”，南风场的“南”被最接近的“東”顶替，悬浮窗一直显示 E1–E4。现在 `kyoku_label()` 使用 `bakaze`（E/S/W/N）生成東/南/西/北，并从本日录制补入南1–4 的模板；`parse_kyoku()` 返回原始汉字，`live.py` 再映射为 E/S/W/N。重建模板库时要确保模板中包含南/西/北。
-- 副露/杠识别仍依赖 OCR 分组，可能跳变；`LiveModel` 从空桌按 mjai 事件重建（中途接入时有副露/立直/杠会等下一局），识别不到目标牌或中途接入的局会停留在等待/错误状态，不退回旧 C 编码器。
+- 副露/杠识别仍依赖 OCR 分组，可能跳变；`LiveModel` 从空桌按 mjai 事件重建（中途接入时有副露/立直/杠会等下一局），识别不到目标牌或中途接入的局会停留在等待/错误状态，不退回旧 C 编码器。已启动的模型遇到单帧坏事件会回滚保留，不会因此整局失步。
 - `live_watch` 的日志在 `tools/advisor/data/live/live_watch.log`，建议历史可选写 `--jsonl`；看门狗日志在 `tools/advisor/data/live/live_guard.log` 和 `C:\Users\Guoch\dsh_sessions\live_overlay_guard.log`。
 
 ## 自检
