@@ -110,11 +110,19 @@ def _accepted(d: dict, lenient: bool) -> set[str]:
 
 
 def analyze(paipu_path, me, replay_path, raw_dir=None, offset=None, max_gap=2.0,
-            summary_path=None):
+            summary_path=None, rows=None):
+    """analyze 对齐口径。
+
+    ``rows`` 可选：调用方已用 ``load_rows`` 载入并过滤/排序好时可直接传入
+    （live 评估按 session/时间窗过滤用）；不传时从 ``replay_path`` 读取。
+    """
     doc = __import__("tools.advisor.paipu", fromlist=["load"]).load(
         paipu_path, me, None).result()
     decisions = doc.get("decisions") or []
-    rows = load_rows(replay_path)
+    if rows is None:
+        rows = load_rows(replay_path)
+    else:
+        rows = sorted(rows, key=lambda x: x["frame_ts"])
     if offset is None:
         offset = compare_live.estimate_live_offset(decisions, rows, max_gap)
     all_ts = [r["frame_ts"] for r in rows]
