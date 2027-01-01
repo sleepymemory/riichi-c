@@ -21,11 +21,14 @@
 
 线上 JSONL 与离线 ``miai_frame_replay`` JSONL 的差异
 ----------------------------------------------------
-- ``live_watch`` 当前的非决策行只写 ts/status/session/frame/frame_ms/extra，
-  决策行写完整 payload；**两边目前都不写 timing**。因此线上 shadow JSONL
-  通常只能从 ``miai`` 块取 ``sync_ms`` / ``advice_ms``，ocr_ms/onnx_ms/
-  total_ms/non_ocr_ms 为缺失（这些字段只有在离线全帧重放 JSONL 中才有）。
-  本脚本对缺失字段输出 ``{"n": 0}``，不会把 0 当成真实延迟。
+- ``live_watch --jsonl`` 现在决策行（advice/call）与非决策行都会写
+  ``timing``：``ocr_ms``（Image.open+norm_image+Tracker.update）、``lm_ms``
+  （live_model.sync）、``miai_sync_ms``、``onnx_ms``（suggest_obs）、
+  ``miai_adv_ms`` 与 ``total_ms``（process 开始到 live_advice.json 写回）；
+  无对应阶段时省略该键。本脚本优先读 ``row["timing"]``，并计算
+  ``non_ocr_ms = total_ms - ocr_ms``。旧 JSONL 没有 timing 时回退到
+  ``miai`` 块的 ``sync_ms`` / ``advice_ms``；其余字段输出 ``{"n": 0}``，
+  不会把 0 当成真实延迟。
 - ``status=error`` 是旧 ONNX/LiveModel 管线的错误帧（例如 model not
   synchronized），不是 MIAI fallback；分别计入 ``status_errors``。
 - fallback 以 ``sync_error:`` / ``miai_error:`` 开头的异常文本在旧 JSONL 中

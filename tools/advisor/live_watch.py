@@ -40,6 +40,33 @@ from tools.advisor.ocr import layout as L
 NONTABLE_RESET_FRAMES = 2
 
 
+def _now():
+    """计时起点；任何计时异常都返回 None，不能影响主流程。"""
+    try:
+        return time.perf_counter()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _elapsed_ms(start):
+    """从计时起点到现在的毫秒数；计时失败返回 None。"""
+    if start is None:
+        return None
+    try:
+        return (time.perf_counter() - start) * 1000.0
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _timing_add(timing: dict, key: str, start) -> None:
+    v = _elapsed_ms(start)
+    if v is not None:
+        try:
+            timing[key] = round(float(v), 3)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def latest_frame(win_dir: Path):
     """返回 (jpg路径, frame_ms, 状态)。状态: frame / stopped / none。
 
@@ -188,7 +215,7 @@ def miai_log_block(adv: dict | None, onnx_adv: dict | None, include_discard: boo
 
 
 def choose_advice(miai, engine_mode: str, sess, obs, mask, include_discard: bool,
-                  sync_stats: dict | None = None):
+                  sync_stats: dict | None = None, timings: dict | None = None):
     """按 --engine 选显示用 advice，并返回 (advice, 日志对比块, 实际引擎)。
 
     onnx 模式不调用 MIAI；miai 模式 MIAI 不可用/异常时 fallback 到 ONNX；
@@ -199,29 +226,42 @@ def choose_advice(miai, engine_mode: str, sess, obs, mask, include_discard: bool
     miai_ms = None
     fallback = None
     used = "onnx"
+    def _set_timing(key, ms):
+        if timings is not None and ms is not None:
+            try:
+                timings[key] = ms
+            except Exception:  # noqa: BLE001
+                pass
+
     if miai is not None and engine_mode == "miai":
-        t0 = time.perf_counter()
+        t0 = _now()
         try:
             miai_adv = miai.advice(mask, top_n=5)
         except Exception as exc:  # noqa: BLE001 - MIAI 永不阻断建议
             miai_adv = None
             fallback = f"miai_error: {type(exc).__name__}: {exc}"
-        miai_ms = (time.perf_counter() - t0) * 1000.0
+        miai_ms = _elapsed_ms(t0)
+        _set_timing("miai_adv_ms", miai_ms)
         if miai_adv is not None:
             adv = miai_adv
             used = "miai"
         elif fallback is None:
             fallback = "miai_unavailable"
     if adv is None:
-        adv = suggest.suggest_obs(sess, obs, mask, top=1)
+        t0 = _now()
+        try:
+            adv = suggest.suggest_obs(sess, obs, mask, top=1)
+        finally:
+            _set_timing("onnx_ms", _elapsed_ms(t0))
     if miai is not None and engine_mode == "shadow":
-        t0 = time.perf_counter()
+        t0 = _now()
         try:
             miai_adv = miai.advice(mask, top_n=5)
         except Exception as exc:  # noqa: BLE001
             miai_adv = None
             fallback = f"miai_error: {type(exc).__name__}: {exc}"
-        miai_ms = (time.perf_counter() - t0) * 1000.0
+        miai_ms = _elapsed_ms(t0)
+        _set_timing("miai_adv_ms", miai_ms)
         if miai_adv is None and fallback is None:
             fallback = "miai_unavailable"
     comp = None
@@ -321,8 +361,12 @@ def main(argv=None) -> int:
 
     def process(frame: Path, frame_ms, info: str = "") -> dict:
         nonlocal tr, nontable_run, last_status, last_write
+        t_frame = _now()
+        timing = {}
+        t_stage = _now()
         arr = np.asarray(L.norm_image(Image.open(frame).convert("RGB")))
         tr.update(arr)
+        _timing_add(timing, "ocr_ms", t_stage)
         res = tr.last_result or {}
         if not res.get("table"):
             nontable_run += 1
@@ -339,15 +383,21 @@ def main(argv=None) -> int:
         self_melds = (res.get("melds") or {}).get("self") or []
         total = len(raw_hand) + 3 * len(self_melds)
         state = tr.state or {}
+        t_stage = _now()
         live_model.sync(state)
+        _timing_add(timing, "lm_ms", t_stage)
         miai_sync = None
         if miai is not None:
+            t_stage = _now()
             try:
                 miai_sync = miai.sync(live_model.events)
             except Exception as exc:  # noqa: BLE001 - 防御：MIAI 同步失败不能中断 live
                 miai_sync = {"ok": False, "fed": 0, "events": 0, "pending": True,
                              "disabled": False,
                              "fallback": f"sync_error: {type(exc).__name__}: {exc}"}
+            finally:
+                _timing_add(timing, "miai_sync_ms", t_stage)
+        stage_times = {}
         comp = None
         warnings = []
         if live_model.error:
@@ -392,7 +442,7 @@ def main(argv=None) -> int:
                     obs, mask = live_model.encode()
                     adv, comp, _used = choose_advice(
                         miai, engine_mode, sess, obs, mask, include_discard=False,
-                        sync_stats=miai_sync)
+                        sync_stats=miai_sync, timings=stage_times)
                     call_legal = any(bool(mask[i]) for i in range(38, 45))
                     one = pick_one_action(adv, include_discard=False)
                     # 鸣牌窗口显示模型对「碰/吃/杠/和了/过」的首选；过也是正常建议，
@@ -429,7 +479,7 @@ def main(argv=None) -> int:
                     obs, mask = live_model.encode()
                     adv, comp, _used = choose_advice(
                         miai, engine_mode, sess, obs, mask, include_discard=True,
-                        sync_stats=miai_sync)
+                        sync_stats=miai_sync, timings=stage_times)
                     one = pick_one_action(adv)
                     if one is None:
                         payload = make_payload("waiting_turn", tr, frame, frame_ms, session,
@@ -443,8 +493,17 @@ def main(argv=None) -> int:
                     payload = make_payload("error", tr, frame, frame_ms, session, warnings=warnings,
                                            extra=f"{type(exc).__name__}: {exc}")
 
+        for key in ("onnx_ms", "miai_adv_ms"):
+            try:
+                if key in stage_times:
+                    timing[key] = round(float(stage_times[key]), 3)
+            except Exception:  # noqa: BLE001
+                pass
         atomic_write(out, payload)
         last_write = time.time()
+        # 整帧耗时：从 process 开始到 live_advice.json 原子写入完成；
+        # 不包含本行 JSONL 追加与终端打印（避免把日志 IO 算进建议延迟）。
+        _timing_add(timing, "total_ms", t_frame)
         if payload["status"] != last_status:
             print(f"[live_watch] {time.strftime('%H:%M:%S')} {payload['status']} "
                   f"{payload.get('extra', '')} warnings={payload.get('warnings')} "
@@ -472,6 +531,12 @@ def main(argv=None) -> int:
                         "disabled": bool(miai_sync.get("disabled")),
                         "fallback": miai_sync.get("fallback"),
                     }
+            # 决策行与非决策行都记 timing（无对应阶段时该键省略；计时失败时
+            # 也不能阻断行写入/建议显示）。
+            try:
+                row["timing"] = timing
+            except Exception:  # noqa: BLE001
+                pass
             with log_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         return payload

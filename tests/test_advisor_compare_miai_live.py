@@ -60,6 +60,40 @@ class TestLatency(unittest.TestCase):
         self.assertEqual(lat["ocr_ms"], {"n": 0})
         self.assertEqual(lat["non_ocr_ms"], {"n": 0})
 
+    def test_timing_takes_priority_over_miai_block(self):
+        rows = [
+            row(1, timing={"ocr_ms": 120, "lm_ms": 1.5, "miai_sync_ms": 2.0,
+                           "onnx_ms": 4.0, "miai_adv_ms": 0.3, "total_ms": 130},
+                miai={"sync_ms": 99.0, "advice_ms": 9.0,
+                      "fallback": "miai_unavailable"}),
+            row(2, status="call",
+                timing={"ocr_ms": 80, "lm_ms": 1.0, "miai_sync_ms": 1.0,
+                        "onnx_ms": 3.0, "miai_adv_ms": 0.1, "total_ms": 90},
+                miai={"sync_ms": 88.0, "advice_ms": 8.0}),
+        ]
+        lat = cml.latency_from_rows(rows)
+        self.assertEqual(lat["timing_rows"], 2)
+        self.assertEqual(lat["miai_sync_ms"]["n"], 2)
+        self.assertEqual(lat["miai_sync_ms"]["mean"], 1.5)
+        self.assertEqual(lat["miai_sync_ms"]["max"], 2.0)
+        self.assertEqual(lat["miai_adv_ms"]["mean"], 0.2)
+        self.assertEqual(lat["miai_adv_ms"]["max"], 0.3)
+        self.assertEqual(lat["onnx_ms"]["n"], 2)
+        self.assertEqual(lat["onnx_ms"]["p50"], 3.0)
+        self.assertEqual(lat["non_ocr_ms"]["n"], 2)
+        self.assertEqual(lat["non_ocr_ms"]["p50"], 10.0)
+
+    def test_partial_timing_falls_back_only_for_missing_keys(self):
+        rows = [row(1, timing={"ocr_ms": 100, "total_ms": 110},
+                    miai={"sync_ms": 4.0, "advice_ms": 0.6})]
+        lat = cml.latency_from_rows(rows)
+        self.assertEqual(lat["ocr_ms"]["p50"], 100.0)
+        self.assertEqual(lat["non_ocr_ms"]["p50"], 10.0)
+        # timing 里没有 sync/advice 时继续回退 miai 块，而不是丢成 0
+        self.assertEqual(lat["miai_sync_ms"]["p50"], 4.0)
+        self.assertEqual(lat["miai_adv_ms"]["p50"], 0.6)
+        self.assertEqual(lat["onnx_ms"], {"n": 0})
+
 
 class TestClassifyErrors(unittest.TestCase):
     def test_categories(self):

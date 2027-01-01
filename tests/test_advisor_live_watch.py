@@ -193,5 +193,90 @@ class TestLiveWatchRiichiPause(unittest.TestCase):
             fake_suggest.suggest_obs.assert_called_once()
 
 
+
+class TestLiveWatchJsonlTiming(unittest.TestCase):
+    def _run(self, ready=True, keep_timing=True):
+        state = _state([False] * 4)
+        result = _result()
+
+        class FakeTracker:
+            def __init__(self, *args, **kwargs):
+                self.last_result = result
+                self.state = state
+                self.last_discard_ts = None
+
+            def update(self, arr):
+                return state
+
+        class FakeModel:
+            def __init__(self):
+                self.error = None
+                self.warnings = []
+                self.ready = ready
+
+            def sync(self, st):
+                return ready
+
+            def encode(self):
+                return None, [0] * 46
+
+        fake_suggest = mock.Mock()
+        fake_suggest.suggest_obs.return_value = {"top": [["1m", 0.9]], "special": []}
+        fake_suggest.load_session.return_value = object()
+        clock = (mock.DEFAULT if keep_timing else
+                 mock.Mock(side_effect=RuntimeError("clock unavailable")))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "live_advice.json"
+            log = Path(tmp) / "advice.jsonl"
+            argv = ["--image", str(Path(tmp) / "f1.jpg"), "--out", str(out),
+                    "--jsonl", str(log)]
+            with mock.patch.object(live_watch, "Tracker", FakeTracker), \
+                    mock.patch.object(live_watch, "LiveModel", FakeModel), \
+                    mock.patch.object(live_watch, "suggest", fake_suggest), \
+                    mock.patch.object(live_watch.Image, "open"), \
+                    mock.patch.object(live_watch.L, "norm_image", return_value=None), \
+                    mock.patch("builtins.print"):
+                if keep_timing:
+                    live_watch.main(argv)
+                else:
+                    with mock.patch.object(live_watch.time, "perf_counter",
+                                           side_effect=RuntimeError("clock unavailable")):
+                        live_watch.main(argv)
+            payload = json.loads(out.read_text(encoding="utf-8"))
+            rows = [json.loads(x) for x in
+                    log.read_text(encoding="utf-8").splitlines() if x.strip()]
+            return payload, rows, clock
+
+    def test_decision_and_non_decision_rows_have_timing(self):
+        payload, rows, _ = self._run(ready=True)
+        self.assertEqual(payload["status"], "advice")
+        self.assertNotIn("timing", payload)
+        t = rows[0]["timing"]
+        for key in ("ocr_ms", "lm_ms", "onnx_ms", "total_ms"):
+            self.assertIn(key, t)
+            self.assertGreaterEqual(t[key], 0.0)
+        # 没有 MIAI 阶段时不伪造 0
+        self.assertNotIn("miai_sync_ms", t)
+        self.assertNotIn("miai_adv_ms", t)
+
+        payload, rows, _ = self._run(ready=False)
+        self.assertEqual(payload["status"], "waiting")
+        self.assertNotIn("timing", payload)
+        t = rows[0]["timing"]
+        for key in ("ocr_ms", "lm_ms", "total_ms"):
+            self.assertIn(key, t)
+            self.assertGreaterEqual(t[key], 0.0)
+        self.assertNotIn("onnx_ms", t)
+        self.assertNotIn("miai_sync_ms", t)
+
+    def test_timing_exception_does_not_break_advice_or_log(self):
+        payload, rows, _ = self._run(ready=True, keep_timing=False)
+        self.assertEqual(payload["status"], "advice")
+        self.assertEqual(payload["top"], [["1m", 0.9]])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "advice")
+        self.assertEqual(rows[0].get("timing"), {})
+
+
 if __name__ == "__main__":
     unittest.main()

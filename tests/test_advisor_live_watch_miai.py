@@ -211,6 +211,30 @@ class TestMainEngineModes(unittest.TestCase):
         self.assertEqual(rows[0]["miai"]["onnx_top1"], ["1m", 0.9])
         self.assertEqual(rows[0]["miai"]["used"], "onnx")
         fake_suggest.suggest_obs.assert_called_once()
+        # shadow 决策行带完整 timing；live_advice.json 内容不多任何字段
+        t = rows[0]["timing"]
+        for key in ("ocr_ms", "lm_ms", "miai_sync_ms", "onnx_ms",
+                    "miai_adv_ms", "total_ms"):
+            self.assertIn(key, t)
+            self.assertGreaterEqual(t[key], 0.0)
+        self.assertNotIn("timing", payload)
+
+    def test_onnx_main_writes_timing_without_miai(self):
+        payload, rows, fake_suggest, engine_cls = self._run("onnx")
+        self.assertEqual(payload["status"], "advice")
+        self.assertEqual(payload["top"], [["1m", 0.9]])
+        self.assertNotIn("timing", payload)
+        self.assertNotIn("engine", rows[0])
+        self.assertNotIn("miai", rows[0])
+        t = rows[0]["timing"]
+        for key in ("ocr_ms", "lm_ms", "onnx_ms", "total_ms"):
+            self.assertIn(key, t)
+            self.assertGreaterEqual(t[key], 0.0)
+        # 没有 MIAI 阶段时不写 miai_sync_ms / miai_adv_ms
+        self.assertNotIn("miai_sync_ms", t)
+        self.assertNotIn("miai_adv_ms", t)
+        engine_cls.assert_not_called()
+        fake_suggest.suggest_obs.assert_called_once()
 
     def test_miai_main_displays_miai_advice(self):
         miai = _FakeMiai({"top": [["2m", 0.8]], "special": [],
