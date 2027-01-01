@@ -400,11 +400,28 @@ class LiveModel:
         assert model is not None
         prev_hand = list(old.get("hand") or [])
         cur_hand = list(cur["hand"])
-        # 先处理新副露；若是自家在吃/碰/暗杠/加杠，可能要先补一张摸牌。
-        model = self._process_melds(st, old, cur, prev_hand, cur_hand)
-        # 新宝牌（从 Kan 产生）。在弃牌/岭上摸牌之前发，确保弃牌的 dora 标记正确。
         old_dora = list(old.get("dora") or [])
-        for marker in cur["dora"][len(old_dora):]:
+        cur_dora = list(cur.get("dora") or [])
+        # 新局第一张宝牌指示牌只可能因局切换而改变。若 start_kyoku 用了
+        # 上一局尚未刷新的旧读数（新局第一帧 OCR 滞后），同长度的 dora
+        # 变化不会走下面的“追加”分支，模型会一直把旧指示牌当作已见牌，
+        # 导致真实牌被误判为第五张（2027-01-01 21:29 加杠 8m 事故）。
+        # 在应用本帧任何新副露/牌河之前先修正起手事件并整段重放，保证
+        # 后续事件的 witness 计数基于正确的宝牌指示牌。
+        if old_dora and cur_dora and cur_dora[0] != old_dora[0]:
+            for e in events:
+                if e.get("type") == "start_kyoku":
+                    e["dora_marker"] = cur_dora[0]
+                    break
+            else:
+                raise LiveModelError("dora marker changed but start_kyoku is missing")
+            model = self._replay(events)
+            self.warnings.append(
+                f"corrected stale start dora {old_dora[0]} -> {cur_dora[0]}")
+        # 先处理新副露；若是自家在吃/碰/暗杠/加杠，可能要先补一张摸牌。
+        model = self._process_melds(st, old, cur, prev_hand, cur_hand, model)
+        # 新宝牌（从 Kan 产生）。在弃牌/岭上摸牌之前发，确保弃牌的 dora 标记正确。
+        for marker in cur_dora[len(old_dora):]:
             model = self._emit(model, events, {"type": "dora", "dora_marker": marker})
         # 新牌河；按巡目/座位顺序处理，通常每次只有一张。自摸后立刻弃牌
         # （两帧之间）的情况在这里反推摸牌。
@@ -415,8 +432,9 @@ class LiveModel:
         # 立直：需要把 Reach 插到宣言牌之前；事后重建事件序列。
         self._sync_riichi(st, cur)
 
-    def _process_melds(self, st, old, cur, prev_hand, cur_hand):
-        model = self.model
+    def _process_melds(self, st, old, cur, prev_hand, cur_hand, model=None):
+        if model is None:
+            model = self.model
         events = self.events
         assert model is not None
         for p in range(4):

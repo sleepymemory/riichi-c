@@ -82,6 +82,10 @@ class Tracker:
         self._meld_candidate = {}
         self._hand_candidate = None
         self._pending_drop = None
+        # 宝牌指示牌必须连续两帧一致才采纳；新局清空后要等配牌结束
+        # （手牌 13/14 张）才接受候选，避免沿用上一局尚未刷新的读数。
+        self._dora_candidate = None
+        self._dora_round_pending = False
         # 牌河按固定槽位保存：槽位号是身份，牌面标签只是读数。OCR 压缩返回
         # 的牌名列表会丢掉空槽/漏检槽，牌河换行或同一槽位标签抖动时，不能
         # 再用列表子序列去推断新弃牌（曾把整条 raw 重复追加，导致第五张 N）。
@@ -298,6 +302,9 @@ class Tracker:
             st["hand_drawn"] = None
             st["last_discard"] = None
             st["last_discard_seat"] = None
+            st["dora"] = []
+            self._dora_candidate = None
+            self._dora_round_pending = True
             self.last_discard_ts = None
             self._after_call = False
 
@@ -463,8 +470,6 @@ class Tracker:
         # 直接出牌的 14 张才是 phase=1。
         st["phase"] = 1 if (total_hand == 14 and self._after_call) else 0
 
-        if r.get("dora_indicators"):
-            st["dora"] = list(r["dora_indicators"])
         rnd = r.get("round") or {}
         old_kyoku = st.get("kyoku")
         old_honba = st.get("honba")
@@ -493,6 +498,9 @@ class Tracker:
             st["riichi"] = [False] * 4
             st["riichi_accepted"] = [False] * 4
             st["phase"] = 0
+            st["dora"] = []
+            self._dora_candidate = None
+            self._dora_round_pending = True
             self._hand = None
             self._hand_candidate = None
             self._river_candidate = {}
@@ -500,6 +508,32 @@ class Tracker:
             self._river_slot_candidate = {}
             self.last_discard_ts = None
             self._after_call = False
+        raw_dora = list(r.get("dora_indicators") or [])
+        hand_ready = len(st.get("hand") or []) in (13, 14)
+        if raw_dora and (hand_ready or not self._dora_round_pending):
+            old_dora = list(st.get("dora") or [])
+            grown_kan = (len(raw_dora) > len(old_dora)
+                         and raw_dora[:len(old_dora)] == old_dora)
+            if not old_dora or grown_kan:
+                # 新局第一张要连续两帧确认；杠宝牌是长度增长，立刻采纳。
+                if grown_kan and old_dora:
+                    st["dora"] = raw_dora
+                    self._dora_candidate = raw_dora
+                    self._dora_round_pending = False
+                elif raw_dora == self._dora_candidate:
+                    st["dora"] = raw_dora
+                    self._dora_round_pending = False
+                else:
+                    self._dora_candidate = raw_dora
+            elif raw_dora == old_dora:
+                self._dora_candidate = raw_dora
+            elif raw_dora == self._dora_candidate:
+                # 同长度/缩短的迟到修正（如旧局 8m -> 新局 1m）。LiveModel
+                # 会重写 start_kyoku 并重放，保证起手指示牌不再被多计一张。
+                st["dora"] = raw_dora
+                self._dora_round_pending = False
+            else:
+                self._dora_candidate = raw_dora
         old_scores = list(st.get("scores") or [])
         if r.get("scores") and all(s is not None for s in r["scores"]):
             new_scores = [int(x) for x in r["scores"]]

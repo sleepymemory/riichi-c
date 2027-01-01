@@ -240,6 +240,12 @@ def main(argv=None) -> int:
         elif total not in (13, 14):
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra=f"hand+meld={total}, not 13/14")
+        elif live_model.error:
+            # 本帧同步失败：模型已回滚到上一帧状态，而 Tracker 状态是新的；
+            # 此时 encode 出来的建议对应旧手牌（本次事故里一直建议已打出的
+            # 1s）。绝不能用旧模型顶替，等后续帧同步成功再自动恢复。
+            payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
+                                   extra="model out of sync; waiting for OCR recovery")
         elif total == 13:
             state_hand = state.get("hand") or []
             state_melds = (state.get("melds") or [[]])[0]

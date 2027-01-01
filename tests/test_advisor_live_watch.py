@@ -40,12 +40,13 @@ class TestLiveWatchRiichiPause(unittest.TestCase):
         self.assertFalse(live_watch.riichi_paused({"riichi": [False, True, False, False]}))
         self.assertFalse(live_watch.riichi_paused({}))
 
-    def _run(self, riichi, ready=True):
-        state = _state(riichi)
+    def _run(self, riichi, ready=True, error=None, state=None, result=None):
+        state = state or _state(riichi)
+        result = result or _result()
 
         class FakeTracker:
             def __init__(self, *args, **kwargs):
-                self.last_result = _result()
+                self.last_result = result
                 self.state = state
                 self.last_discard_ts = None
 
@@ -54,12 +55,12 @@ class TestLiveWatchRiichiPause(unittest.TestCase):
 
         class FakeModel:
             def __init__(self):
-                self.error = None
+                self.error = error
                 self.warnings = []
                 self.ready = ready
 
             def sync(self, st):
-                return ready
+                return self.error is None and ready
 
             def encode(self):
                 return None, [0] * 46
@@ -93,6 +94,95 @@ class TestLiveWatchRiichiPause(unittest.TestCase):
         self.assertEqual(payload["status"], "advice")
         self.assertEqual(payload["top"], [["1m", 0.9]])
         fake_suggest.suggest_obs.assert_called_once()
+
+    def test_sync_failure_hides_stale_advice(self):
+        payload, fake_suggest = self._run(
+            [False] * 4, error="RuntimeError: on event Kakan { actor: 2, pai: 8m }")
+        self.assertEqual(payload["status"], "waiting")
+        self.assertEqual(payload["top"], [])
+        self.assertEqual(payload["special"], [])
+        self.assertEqual(payload["legal_calls"], [])
+        self.assertIn("model out of sync", payload["extra"])
+        self.assertTrue(any("model sync" in w for w in payload["warnings"]))
+        fake_suggest.suggest_obs.assert_not_called()
+
+    def test_sync_failure_in_call_window_hides_stale_advice(self):
+        state = _state([False] * 4)
+        state["hand"] = state["hand"][:-1]
+        result = _result()
+        result["hand"] = list(state["hand"])
+        state["last_discard"] = "7m"
+        state["last_discard_seat"] = 2
+        payload, fake_suggest = self._run(
+            [False] * 4, error="RuntimeError: on event Kakan", state=state, result=result)
+        self.assertEqual(payload["status"], "waiting")
+        self.assertEqual(payload["top"], [])
+        self.assertEqual(payload["special"], [])
+        self.assertEqual(payload["legal_calls"], [])
+        self.assertIn("model out of sync", payload["extra"])
+        fake_suggest.suggest_obs.assert_not_called()
+
+    def test_advice_recovers_after_next_sync_succeeds(self):
+        import itertools
+        state = _state([False] * 4)
+        result = _result()
+
+        class FakeTracker:
+            def __init__(self, *args, **kwargs):
+                self.last_result = result
+                self.state = state
+                self.last_discard_ts = None
+
+            def update(self, arr):
+                return state
+
+        class FlakyModel:
+            def __init__(self):
+                self.error = None
+                self.warnings = []
+                self.ready = True
+                self.calls = 0
+
+            def sync(self, st):
+                self.calls += 1
+                if self.calls == 1:
+                    self.error = "RuntimeError: bad frame"
+                    return False
+                self.error = None
+                return True
+
+            def encode(self):
+                return None, [0] * 46
+
+        fake_suggest = mock.Mock()
+        fake_suggest.suggest_obs.return_value = {"top": [["1m", 0.9]], "special": []}
+        fake_suggest.load_session.return_value = object()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "live_advice.json"
+            f1 = Path(tmp) / "f1.jpg"
+            f2 = Path(tmp) / "f2.jpg"
+            argv = ["--win-dir", tmp, "--out", str(out), "--interval", "0.05"]
+            frames = itertools.chain(
+                [(f1, 1, "frame"), (f2, 2, "frame")],
+                itertools.repeat(KeyboardInterrupt()))
+            def next_frame(_win_dir):
+                item = next(frames)
+                if isinstance(item, BaseException):
+                    raise item
+                return item
+            with mock.patch.object(live_watch, "Tracker", FakeTracker), \
+                    mock.patch.object(live_watch, "LiveModel", FlakyModel), \
+                    mock.patch.object(live_watch, "suggest", fake_suggest), \
+                    mock.patch.object(live_watch, "latest_frame", side_effect=next_frame), \
+                    mock.patch.object(live_watch.Image, "open"), \
+                    mock.patch.object(live_watch.L, "norm_image", return_value=None), \
+                    mock.patch("builtins.print"):
+                with self.assertRaises(KeyboardInterrupt):
+                    live_watch.main(argv)
+            payload = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(payload["status"], "advice")
+            self.assertEqual(payload["top"], [["1m", 0.9]])
+            fake_suggest.suggest_obs.assert_called_once()
 
 
 if __name__ == "__main__":

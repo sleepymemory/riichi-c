@@ -532,6 +532,65 @@ class TestLiveModel(unittest.TestCase):
             before_dahai,
         )
 
+    def test_stale_start_dora_is_corrected_before_kakan(self):
+        """新局起手 dora 用了上一局旧读数（8m）时，后续读到 1m 要重放修正，
+        否则加杠第 4 张真实 8m 会被误判成第 5 张。"""
+        from tools.advisor.live_model import LiveModel
+
+        def fresh():
+            tr = TrackerLike(0)
+            tr.hands[0] = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m",
+                           "9m", "1p", "2p", "3p", "E"]
+            tr.dora = ["8m"]
+            tr.bakaze = "E"
+            tr.kyoku = 2
+            tr.oya = 0
+            st = tr.state()
+            st["settled"] = True
+            return tr, st
+
+        tr, st = fresh()
+        lm = LiveModel()
+        self.assertTrue(lm.sync(st), lm.error)
+        self.assertTrue(lm.ready)
+        self.assertEqual(lm.events[0]["dora_marker"], "8m")
+        # 新局 dora 读到正确值（长度仍为 1）
+        tr.dora = ["1m"]
+        self.assertTrue(lm.sync(tr.state()), lm.error)
+        self.assertEqual(lm.events[0]["dora_marker"], "1m")
+        self.assertTrue(
+            any("corrected stale start dora" in w for w in lm.warnings),
+            lm.warnings,
+        )
+        # 自家打 8m，top 碰后加杠；真实 8m 共 4 张（含起手 1 张）。
+        tr.hands[0].remove("8m")
+        tr.rivers[0].append("8m")
+        tr.last_discard = "8m"
+        tr.last_seat = 0
+        self.assertTrue(lm.sync(tr.state()), lm.error)
+        tr.melds[1].append({"type": "pon", "tiles": ["8m", "8m", "8m"]})
+        self.assertTrue(lm.sync(tr.state()), lm.error)
+        tr.melds[1][0] = {"type": "kan", "tiles": ["8m"] * 4}
+        self.assertTrue(lm.sync(tr.state()), lm.error)
+        self.assertTrue(any(e.get("type") == "kakan" for e in lm.events))
+        self.assertIsNone(lm.error)
+        self.assertTrue(lm.ready)
+
+        # 对照：不修正旧 dora 时，同样的加杠会报第五张 8m。
+        tr2, st2 = fresh()
+        lm2 = LiveModel()
+        self.assertTrue(lm2.sync(st2), lm2.error)
+        tr2.hands[0].remove("8m")
+        tr2.rivers[0].append("8m")
+        tr2.last_discard = "8m"
+        tr2.last_seat = 0
+        self.assertTrue(lm2.sync(tr2.state()), lm2.error)
+        tr2.melds[1].append({"type": "pon", "tiles": ["8m", "8m", "8m"]})
+        self.assertTrue(lm2.sync(tr2.state()), lm2.error)
+        tr2.melds[1][0] = {"type": "kan", "tiles": ["8m"] * 4}
+        self.assertFalse(lm2.sync(tr2.state()))
+        self.assertIn("fifth 8m", lm2.error)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,19 +12,49 @@ from tools.advisor import live
 from tools.advisor.live import _river_tail
 
 
-def result(hand, melds=None, self_river=None):
+def result(hand, melds=None, self_river=None, dora=None):
     return {
         "table": True,
         "hand": list(hand),
         "melds": {"self": list(melds or []), "right": [], "top": [], "left": []},
         "rivers": {"self": list(self_river or []), "right": [], "top": [], "left": []},
-        "dora_indicators": [], "scores": None, "hand_confidence": 0.9,
+        "dora_indicators": list(dora or []), "scores": None, "hand_confidence": 0.9,
         "round": {"bakaze": "E", "kyoku": 1, "honba": 0, "kyotaku": 0,
                   "wall_left": 70, "jikaze": "E"},
     }
 
 
 class TestLivePhase(unittest.TestCase):
+    def test_new_round_dora_is_reconfirmed(self):
+        """新局第一帧的宝牌读数可能还是上一局的；清空后要重新连续确认。"""
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                "1p", "2p", "3p", "4p"]
+        r = result(hand, dora=["8m"])
+        tr.rec.recognize = lambda _img: r
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["dora"], ["8m"])
+
+        # 进入下一局，宝牌读数换成 1m：换局当帧不能沿用旧局的 8m。
+        r = result(hand, dora=["1m"])
+        r["round"]["kyoku"] = 2
+        tr.rec.recognize = lambda _img: r
+        st = tr.update(None)
+        self.assertEqual(st["dora"], [], "换局时必须清空宝牌，不能沿用上一局读数")
+        st = tr.update(None)
+        self.assertEqual(st["dora"], [], "新读数需要连续两帧一致")
+        st = tr.update(None)
+        self.assertEqual(st["dora"], ["1m"])
+
+        # 杠宝牌是长度增长，应立即采纳，不必等两帧。
+        r = result(hand, dora=["1m", "5m"])
+        r["round"]["kyoku"] = 2
+        tr.rec.recognize = lambda _img: r
+        st = tr.update(None)
+        self.assertEqual(st["dora"], ["1m", "5m"])
+
     def test_draw_phase_then_call_phase(self):
         with mock.patch("tools.advisor.live.Recognizer"):
             tr = live.Tracker()
