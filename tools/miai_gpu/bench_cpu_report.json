@@ -1,0 +1,53 @@
+{
+  "torch": "2.12.1+cu130",
+  "device": "NVIDIA GeForce RTX 4080",
+  "cpu_count": 16,
+  "decision_ratio": 0.14846625766871166,
+  "prefill_frames": 64,
+  "max_batch_frames": 512,
+  "with_outcome": true,
+  "results": {
+    "incremental_cpu": {
+      "cpu|B1": {
+        "batch": 1,
+        "steps": 40,
+        "seconds": 0.9220563360140659,
+        "frames": 40,
+        "frames_per_second": 43.38129725664594,
+        "decisions_per_second": 6.44065885650817,
+        "ms_per_step": 23.051408400351647
+      },
+      "cpu|B4": {
+        "batch": 4,
+        "steps": 32,
+        "seconds": 2.6443080519966315,
+        "frames": 128,
+        "frames_per_second": 48.40585797231579,
+        "decisions_per_second": 7.1866365823928975,
+        "ms_per_step": 82.63462662489474
+      }
+    },
+    "prefill_cpu": {
+      "cpu|B1": {
+        "batch": 1,
+        "frames": 64,
+        "seconds": 1.2399320919939782,
+        "frames_per_second": 51.61572993653173,
+        "decisions_per_second": 7.663194260515755
+      },
+      "cpu|B4": {
+        "batch": 4,
+        "frames": 256,
+        "seconds": 5.0836497690179385,
+        "frames_per_second": 50.35752100000669,
+        "decisions_per_second": 7.476392688344552
+      }
+    }
+  },
+  "projector": {
+    "events": 4367,
+    "seconds": 0.0925359349930659,
+    "events_per_second": 47192.47717470232,
+    "frames_per_hand_equivalent": 47192.47717470232
+  }
+}

@@ -1,0 +1,173 @@
+{
+  "torch": "2.12.1+cu130",
+  "device": "NVIDIA GeForce RTX 4080",
+  "cpu_count": 16,
+  "decision_ratio": 0.14846625766871166,
+  "prefill_frames": 64,
+  "max_batch_frames": 512,
+  "with_outcome": true,
+  "results": {
+    "incremental_gpu/bf16": {
+      "gpu/bf16|B1": {
+        "batch": 1,
+        "steps": 40,
+        "seconds": 0.5865819950122386,
+        "frames": 40,
+        "frames_per_second": 68.19166005796927,
+        "decisions_per_second": 10.124160573023659,
+        "ms_per_step": 14.664549875305966
+      },
+      "gpu/bf16|B8": {
+        "batch": 8,
+        "steps": 24,
+        "seconds": 0.36977112098247744,
+        "frames": 192,
+        "frames_per_second": 519.2401166696261,
+        "decisions_per_second": 77.08963695340461,
+        "ms_per_step": 15.40713004093656
+      },
+      "gpu/bf16|B32": {
+        "batch": 32,
+        "steps": 6,
+        "seconds": 0.12763938499847427,
+        "frames": 192,
+        "frames_per_second": 1504.2378964948402,
+        "decisions_per_second": 223.32857113604376,
+        "ms_per_step": 21.273230833079044
+      }
+    },
+    "prefill_gpu/bf16": {
+      "gpu/bf16|B1": {
+        "batch": 1,
+        "frames": 64,
+        "seconds": 0.01410143100656569,
+        "frames_per_second": 4538.546475900304,
+        "decisions_per_second": 673.8210105324379
+      },
+      "gpu/bf16|B8": {
+        "batch": 8,
+        "frames": 512,
+        "seconds": 0.08680888800881803,
+        "frames_per_second": 5898.0135760751955,
+        "decisions_per_second": 875.6560033191395
+      },
+      "gpu/bf16|B32": {
+        "batch": 32,
+        "frames": 2048,
+        "seconds": 0.3577854380127974,
+        "frames_per_second": 5724.101046076522,
+        "decisions_per_second": 849.8358608285388
+      }
+    },
+    "incremental_gpu/tf32": {
+      "gpu/tf32|B1": {
+        "batch": 1,
+        "steps": 40,
+        "seconds": 0.5085227670206223,
+        "frames": 40,
+        "frames_per_second": 78.65921172881896,
+        "decisions_per_second": 11.678238796548582,
+        "ms_per_step": 12.713069175515557
+      },
+      "gpu/tf32|B8": {
+        "batch": 8,
+        "steps": 24,
+        "seconds": 0.32677169801900163,
+        "frames": 192,
+        "frames_per_second": 587.5661850887566,
+        "decisions_per_second": 87.23375263280926,
+        "ms_per_step": 13.615487417458402
+      },
+      "gpu/tf32|B32": {
+        "batch": 32,
+        "steps": 6,
+        "seconds": 0.15734912900370546,
+        "frames": 192,
+        "frames_per_second": 1220.216477941092,
+        "decisions_per_second": 181.16097402560996,
+        "ms_per_step": 26.22485483395091
+      }
+    },
+    "prefill_gpu/tf32": {
+      "gpu/tf32|B1": {
+        "batch": 1,
+        "frames": 64,
+        "seconds": 0.013970567990327254,
+        "frames_per_second": 4581.0592700534025,
+        "decisions_per_second": 680.1327259833886
+      },
+      "gpu/tf32|B8": {
+        "batch": 8,
+        "frames": 512,
+        "seconds": 0.0900782429962419,
+        "frames_per_second": 5683.947454674053,
+        "decisions_per_second": 843.8744073810558
+      },
+      "gpu/tf32|B32": {
+        "batch": 32,
+        "frames": 2048,
+        "seconds": 0.4043413680046797,
+        "frames_per_second": 5065.027133153235,
+        "decisions_per_second": 751.9856234497441
+      }
+    },
+    "incremental_gpu/fp32": {
+      "gpu/fp32|B1": {
+        "batch": 1,
+        "steps": 40,
+        "seconds": 0.484685506002279,
+        "frames": 40,
+        "frames_per_second": 82.52774119433214,
+        "decisions_per_second": 12.252584888974466,
+        "ms_per_step": 12.117137650056975
+      },
+      "gpu/fp32|B8": {
+        "batch": 8,
+        "steps": 24,
+        "seconds": 0.294607238000026,
+        "frames": 192,
+        "frames_per_second": 651.7151489671922,
+        "decisions_per_second": 96.75770923316597,
+        "ms_per_step": 12.275301583334416
+      },
+      "gpu/fp32|B32": {
+        "batch": 32,
+        "steps": 6,
+        "seconds": 0.15997054500621744,
+        "frames": 192,
+        "frames_per_second": 1200.220953129451,
+        "decisions_per_second": 178.19231328670372,
+        "ms_per_step": 26.661757501036238
+      }
+    },
+    "prefill_gpu/fp32": {
+      "gpu/fp32|B1": {
+        "batch": 1,
+        "frames": 64,
+        "seconds": 0.015483335999306291,
+        "frames_per_second": 4133.476145119335,
+        "decisions_per_second": 613.6817344287603
+      },
+      "gpu/fp32|B8": {
+        "batch": 8,
+        "frames": 512,
+        "seconds": 0.1016938250104431,
+        "frames_per_second": 5034.720642550537,
+        "decisions_per_second": 747.4861322068896
+      },
+      "gpu/fp32|B32": {
+        "batch": 32,
+        "frames": 2048,
+        "seconds": 0.4510127049870789,
+        "frames_per_second": 4540.892035532953,
+        "decisions_per_second": 674.169246993236
+      }
+    }
+  },
+  "projector": {
+    "events": 4367,
+    "seconds": 0.09457818302325904,
+    "events_per_second": 46173.43937476627,
+    "frames_per_hand_equivalent": 46173.43937476627
+  }
+}

@@ -1,0 +1,158 @@
+{
+  "hands": 6,
+  "total_frames": 586,
+  "total_decision_frames": 88,
+  "chunk": 64,
+  "batch": 4,
+  "with_outcome": true,
+  "results": {
+    "cuda/fp32|b1_chunked": {
+      "frames": 586,
+      "decision_frames": 88,
+      "legal_entries": 1185,
+      "logits_max_abs": 0.00395733118057251,
+      "logits_max_rel_gt_1": 0.0013351208593934303,
+      "logits_mean_abs": 0.000132961873012253,
+      "logits_max_abs_decision": 0.00395733118057251,
+      "probs_max_abs": 0.000691637396812439,
+      "probs_max_abs_decision": 0.000691637396812439,
+      "argmax_mismatch_frames": 0,
+      "argmax_mismatch_decision_frames": 0,
+      "decision_argmax_mismatch_when_margin_gt": {
+        "0.0001": [
+          0,
+          88
+        ],
+        "0.001": [
+          0,
+          88
+        ],
+        "0.01": [
+          0,
+          88
+        ]
+      },
+      "outcome_action_max_abs": 9.420514106750488e-05,
+      "outcome_action_mean_abs": 1.0088583030154465e-06,
+      "outcome_action_max_abs_decision": 9.420514106750488e-05,
+      "outcome_value_max_abs": 4.082918167114258e-05,
+      "outcome_value_argmax_mismatch_frames": 0,
+      "outcome_temp_max_abs": 1.2042000889778137e-06,
+      "outcome_temp_max_rel": 0.00025222435877838043,
+      "outcome_danger_max_abs": 8.279085159301758e-05,
+      "outcome_danger_argmax_mismatch_frames": 0,
+      "gpu_b1_seconds": 0.6356871128082275
+    },
+    "cuda/fp32|batch4": {
+      "frames": 586,
+      "decision_frames": 88,
+      "legal_entries": 1185,
+      "logits_max_abs": 0.005673408508300781,
+      "logits_max_rel_gt_1": 0.0013674713955795857,
+      "logits_mean_abs": 0.0001388027069437856,
+      "logits_max_abs_decision": 0.005673408508300781,
+      "probs_max_abs": 0.0007467418909072876,
+      "probs_max_abs_decision": 0.0007467418909072876,
+      "argmax_mismatch_frames": 0,
+      "argmax_mismatch_decision_frames": 0,
+      "decision_argmax_mismatch_when_margin_gt": {
+        "0.0001": [
+          0,
+          88
+        ],
+        "0.001": [
+          0,
+          88
+        ],
+        "0.01": [
+          0,
+          88
+        ]
+      },
+      "outcome_action_max_abs": 9.468197822570801e-05,
+      "outcome_action_mean_abs": 1.0167612523681283e-06,
+      "outcome_action_max_abs_decision": 9.468197822570801e-05,
+      "outcome_value_max_abs": 3.6347657442092896e-05,
+      "outcome_value_argmax_mismatch_frames": 0,
+      "outcome_temp_max_abs": 8.642673492431641e-07,
+      "outcome_temp_max_rel": 0.00023880767699411767,
+      "outcome_danger_max_abs": 7.921457290649414e-05,
+      "outcome_danger_argmax_mismatch_frames": 0,
+      "gpu_batch_seconds": 0.2633543014526367
+    },
+    "cuda/bf16|b1_chunked": {
+      "frames": 586,
+      "decision_frames": 88,
+      "legal_entries": 1185,
+      "logits_max_abs": 0.20053482055664062,
+      "logits_max_rel_gt_1": 0.06664084891638898,
+      "logits_mean_abs": 0.019297037295651336,
+      "logits_max_abs_decision": 0.20053482055664062,
+      "probs_max_abs": 0.021287351846694946,
+      "probs_max_abs_decision": 0.021287351846694946,
+      "argmax_mismatch_frames": 0,
+      "argmax_mismatch_decision_frames": 0,
+      "decision_argmax_mismatch_when_margin_gt": {
+        "0.0001": [
+          0,
+          88
+        ],
+        "0.001": [
+          0,
+          88
+        ],
+        "0.01": [
+          0,
+          88
+        ]
+      },
+      "outcome_action_max_abs": 0.006865546107292175,
+      "outcome_action_mean_abs": 9.645963796314747e-05,
+      "outcome_action_max_abs_decision": 0.0040299296379089355,
+      "outcome_value_max_abs": 0.0026453733444213867,
+      "outcome_value_argmax_mismatch_frames": 7,
+      "outcome_temp_max_abs": 4.9235764890909195e-05,
+      "outcome_temp_max_rel": 0.010031217560187036,
+      "outcome_danger_max_abs": 0.004008591175079346,
+      "outcome_danger_argmax_mismatch_frames": 0,
+      "gpu_b1_seconds": 0.44010162353515625
+    },
+    "cuda/bf16|batch4": {
+      "frames": 586,
+      "decision_frames": 88,
+      "legal_entries": 1185,
+      "logits_max_abs": 0.1497039794921875,
+      "logits_max_rel_gt_1": 0.048667412769598184,
+      "logits_mean_abs": 0.018912121716430922,
+      "logits_max_abs_decision": 0.1497039794921875,
+      "probs_max_abs": 0.017091095447540283,
+      "probs_max_abs_decision": 0.017091095447540283,
+      "argmax_mismatch_frames": 0,
+      "argmax_mismatch_decision_frames": 0,
+      "decision_argmax_mismatch_when_margin_gt": {
+        "0.0001": [
+          0,
+          88
+        ],
+        "0.001": [
+          0,
+          88
+        ],
+        "0.01": [
+          0,
+          88
+        ]
+      },
+      "outcome_action_max_abs": 0.005239546298980713,
+      "outcome_action_mean_abs": 9.693062520576011e-05,
+      "outcome_action_max_abs_decision": 0.004769384860992432,
+      "outcome_value_max_abs": 0.0028998106718063354,
+      "outcome_value_argmax_mismatch_frames": 5,
+      "outcome_temp_max_abs": 3.6440324038267136e-05,
+      "outcome_temp_max_rel": 0.011630537580397681,
+      "outcome_danger_max_abs": 0.004279375076293945,
+      "outcome_danger_argmax_mismatch_frames": 0,
+      "gpu_batch_seconds": 0.22821521759033203
+    }
+  }
+}
