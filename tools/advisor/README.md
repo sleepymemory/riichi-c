@@ -222,6 +222,9 @@ python3 -m tools.advisor.live_guard \
 # build/miai/riichi-4p-2613.safetensors，权重不随仓库分发）。
 # 默认 onnx 与旧行为完全一致；shadow 仍显示 ONNX，只在 --jsonl 行里加 "miai" 对比块；
 # miai 用 MIAI 出建议，失败/不可用时自动回退 ONNX。
+# 追帧/回滚分片：每帧最多喂 rebuild_budget=3 个事件；首次同步超过
+# catchup_budget=4 个事件时先 pending（该帧 advice=None → ONNX fallback），
+# 避免 reset 后首帧喂 69–79 个事件卡住 OCR（单事件 ~17ms）。
 python3 -m tools.advisor.live_guard --win-dir ... --out ... --jsonl ... \
   --engine shadow            # 或 --engine miai；--miai-topk 48
 

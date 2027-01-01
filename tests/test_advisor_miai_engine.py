@@ -239,6 +239,43 @@ class TestSyncAdvice(EngineTestBase):
         self.assertEqual(w.created[-1].events[0]["kyoku"], 3)
 
 
+    def test_large_first_sync_is_chunked_to_keep_frame_budget(self):
+        w = World()
+        eng = self.make_engine(w, snapshot_every=2, rebuild_budget=3, catchup_budget=4)
+        ev = _events(10)
+        s1 = eng.sync(ev)
+        self.assertTrue(s1["pending"])
+        self.assertFalse(s1["ok"])
+        self.assertEqual(s1["fed"], 4)
+        self.assertEqual(eng.counts.get("catchups"), 1)
+        self.assertIsNone(eng.advice([1] * 46))
+        s2 = eng.sync(ev)
+        self.assertEqual(s2["fed"], 7)
+        self.assertTrue(s2["pending"])
+        s3 = eng.sync(ev)
+        self.assertEqual(s3["fed"], 10)
+        self.assertFalse(s3["pending"])
+        self.assertTrue(s3["ok"])
+        self.assertEqual(eng.describe()["fed"], 10)
+
+    def test_reset_then_large_catchup_is_chunked(self):
+        w = World()
+        eng = self.make_engine(w, snapshot_every=2, rebuild_budget=2, catchup_budget=4)
+        eng.sync(_events(4))
+        eng.reset()
+        ev = _events(8)
+        s1 = eng.sync(ev)
+        self.assertTrue(s1["pending"])
+        self.assertEqual(s1["fed"], 4)
+        s2 = eng.sync(ev)
+        self.assertEqual(s2["fed"], 6)
+        self.assertTrue(s2["pending"])
+        s3 = eng.sync(ev)
+        self.assertEqual(s3["fed"], 8)
+        self.assertFalse(s3["pending"])
+        self.assertTrue(s3["ok"])
+
+
 class TestRollback(EngineTestBase):
     def test_snapshot_restore_after_late_rewrite(self):
         w = World()

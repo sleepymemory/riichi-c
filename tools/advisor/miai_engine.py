@@ -11,7 +11,9 @@
   ``apply_event_only``（约 0.5ms/整手）→ ``import_cache``（约 7ms）→ 只补喂
   差异事件。缓存包不匹配/没有可用快照时，不阻塞 live：停用 MIAI、调用方
   fallback 到 ONNX，并在后续每帧最多补喂 ``rebuild_budget`` 个事件完成分片
-  重建（默认 3 事件 ≈ 54ms/帧）。
+  重建（默认 3 事件 ≈ 54ms/帧）。中盘首次出现/重置后若一帧已累积超过
+  ``catchup_budget``（默认 4）个事件，同样先进入 pending 分片补喂，避免
+  一次喂 69–79 个事件（reset 后首帧实测 1.2–1.5s）卡住 OCR 周期。
 * ``sync`` / ``advice`` 永不向调用方抛异常；任何失败只置内部状态并计
   fallback 次数。连续失败 ``max_consecutive_errors`` 次后停用到 ``reset``。
 * 动作概率映射到现有 46 维 advice 结构（与 ``suggest.pack_advice`` 同形）：
@@ -128,13 +130,19 @@ class MiaiEngine:
 
     def __init__(self, seat: int = 0, bot: str = DEFAULT_BOT, top_k: int = 48,
                  max_snapshots: int = 4, snapshot_every: int = 8,
-                 rebuild_budget: int = 3, max_consecutive_errors: int = 3):
+                 rebuild_budget: int = 3, catchup_budget: int = 4,
+                 max_consecutive_errors: int = 3):
         self.seat = int(seat)
         self.bot = bot
         self.top_k = int(top_k)
         self.max_snapshots = int(max_snapshots)
         self.snapshot_every = max(1, int(snapshot_every))
         self.rebuild_budget = int(rebuild_budget)
+        # 首次出现/重置后的追帧上限：LiveModel 在一帧里可能已经累积了几十
+        # 个事件（重连/reset 后中盘首帧），一次喂完单核要 1–1.5s，会卡住 OCR。
+        # 超过这个数就进入 pending 状态，按 rebuild_budget 分片补喂，期间建议
+        # 走 ONNX fallback（pending 时 advice 返回 None）。
+        self.catchup_budget = int(catchup_budget)
         self.max_consecutive_errors = int(max_consecutive_errors)
         self.lib = load_library()
         self.model = load_model(self.lib)
@@ -404,6 +412,14 @@ class MiaiEngine:
                 lim = budget if budget is not None else self.rebuild_budget
             else:
                 lim = budget if budget is not None else remaining
+                if budget is None and remaining > self.catchup_budget:
+                    # 中盘首帧/重置后追帧：不能一次喂完（单事件 ~17ms，几十个
+                    # 事件会卡住 OCR 250ms 周期）。先进 pending 分片补，期间
+                    # advice 返回 None，调用方自动 fallback ONNX。
+                    lim = self.catchup_budget
+                    self.pending_rebuild = True
+                    self.restored_pending = False
+                    self.counts["catchups"] += 1
             lim = max(0, min(int(lim), remaining))
             start = len(self.fed)
             for idx in range(start, start + lim):
