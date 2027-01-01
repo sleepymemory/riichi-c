@@ -388,6 +388,91 @@ class TestLivePhase(unittest.TestCase):
         self.assertEqual(len(st["hand"]), 13)
         self.assertEqual(st["rivers"][0], ["E"])
 
+    def test_called_tile_leaves_river_display(self):
+        """被鸣走的牌从牌河显示中消失，之后新弃牌仍能按槽位对齐到历史。"""
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        hand = ["4m", "5m", "9m", "1p", "1p", "2p", "9p", "1s",
+                "4s", "5s", "5s", "9s", "N"]
+
+        def frame(self_river, self_idx, left_river=(), left_melds=None):
+            r = result(hand, self_river=self_river)
+            r["melds"]["left"] = list(left_melds or [])
+            r["rivers"]["left"] = list(left_river)
+            r["river_indices"] = {"self": list(self_idx), "right": [],
+                                  "top": [],
+                                  "left": list(range(len(left_river)))}
+            r["rivers_confidence"] = {"self": 0.98, "right": 1.0,
+                                      "top": 1.0, "left": 0.98}
+            return r
+
+        tr.rec.recognize = lambda _img: frame(["W"], [0])
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][0], ["W"])
+        self.assertEqual(st["last_discard"], "W")
+
+        # 左家碰走自家 W：W 从自家牌河显示中消失，1m 出现在槽位 0。
+        pon = [{"type": "pon", "tiles": ["W", "W", "W"]}]
+        tr.rec.recognize = lambda _img: frame(["1m"], [0], left_melds=pon)
+        for _ in range(4):
+            st = tr.update(None)
+        self.assertEqual(st["melds"][3][0]["type"], "pon")
+        self.assertEqual(st["rivers"][0], ["W", "1m"],
+                         "历史保留被鸣走的 W，新弃牌 1m 追加在后")
+        self.assertEqual(tr._river_slot_map["self"], {0: "1m"})
+
+        tr.rec.recognize = lambda _img: frame(
+            ["1m", "N"], [0, 1], left_river=["1p", "9p"], left_melds=pon)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][0], ["W", "1m"])
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][0], ["W", "1m", "N"])
+        self.assertEqual(st["rivers"][3], ["1p", "9p"])
+
+    def test_indexed_river_ignores_hand_hover_missing_tile(self):
+        """鼠标悬停使手牌少读一张时，不能凭差值伪造一张弃牌。"""
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        base = ["4m", "5m", "9m", "1p", "1p", "2p", "9p", "1s",
+                "4s", "5s", "5s", "9s", "N"]
+        fourteen = base + ["3s"]
+        hover = [t for t in fourteen if t != "9m"]
+        real = [t for t in fourteen if t != "N"]
+
+        def frame(hand, self_river, self_idx):
+            r = result(hand, self_river=self_river)
+            r["river_indices"] = {"self": list(self_idx), "right": [],
+                                  "top": [], "left": []}
+            r["rivers_confidence"] = {"self": 0.98, "right": 1.0,
+                                      "top": 1.0, "left": 1.0}
+            return r
+
+        tr.rec.recognize = lambda _img: frame(base, ["1m"], [0])
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][0], ["1m"])
+        self.assertEqual(len(st["hand"]), 13)
+
+        tr.rec.recognize = lambda _img: frame(fourteen, ["1m"], [0])
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(len(st["hand"]), 14)
+
+        tr.rec.recognize = lambda _img: frame(hover, ["1m"], [0])
+        for _ in range(4):
+            st = tr.update(None)
+        self.assertEqual(st["rivers"][0], ["1m"], "悬停缺牌不能当弃牌")
+        self.assertEqual(len(st["hand"]), 14)
+
+        tr.rec.recognize = lambda _img: frame(real, ["1m", "N"], [0, 1])
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][0], ["1m"])
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][0], ["1m", "N"])
+        self.assertEqual(len(st["hand"]), 13)
+        self.assertEqual(st["hand"], sorted(real))
+
     def test_self_river_waits_for_hand_to_drop(self):
         with mock.patch("tools.advisor.live.Recognizer"):
             tr = live.Tracker()
@@ -460,6 +545,21 @@ class TestLivePhase(unittest.TestCase):
         self.assertEqual(st["rivers"][0], ["5s"])
         self.assertIn("5pr", st["hand"])
         self.assertNotIn("5mr", st["hand"])
+
+    def test_left_meld_boxes_exclude_hand_column(self):
+        from tools.advisor.ocr.layout import left_meld_box_ok
+
+        # f01477：四家都还没有副露；左家竖排手牌底部会被误检成 3 张副露。
+        for box in [(384, 566, 441, 615), (368, 617, 441, 668),
+                    (351, 671, 441, 723), (333, 726, 441, 793),
+                    (315, 783, 435, 855), (324, 980, 368, 1020)]:
+            self.assertFalse(left_meld_box_ok(box), box)
+        # f08730 左家真实碰 8m（三张竖排在最左侧）。
+        for box in [(159, 1074, 294, 1156), (126, 1146, 245, 1242),
+                    (100, 1245, 243, 1334)]:
+            self.assertTrue(left_meld_box_ok(box), box)
+        # f07741 左家两组副露，上面一组的第一张在 y≈892 仍要保留。
+        self.assertTrue(left_meld_box_ok((250, 870, 342, 914)))
 
 
 if __name__ == "__main__":

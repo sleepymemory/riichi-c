@@ -150,6 +150,19 @@ class Tracker:
         last = max(slot_map)
         return {i: t for i, t in raw_slots if i > last}
 
+    def _remove_called_slot(self, side, tile):
+        """被鸣走的牌从牌河显示中消失：删掉对应槽位并把更高槽位左移一位。"""
+        slot_map = self._river_slot_map.get(side)
+        if not slot_map:
+            return
+        hit = [i for i, t in slot_map.items() if base(t) == base(tile)]
+        if not hit:
+            return
+        i = max(hit)
+        self._river_slot_map[side] = {
+            (j - 1 if j > i else j): t for j, t in slot_map.items() if j != i}
+        self._river_slot_candidate.pop(side, None)
+
     def _blank(self):
         return dict(me=0, bakaze="E", jikaze="E", kyoku=1, honba=0, kyotaku=0,
                     scores=[25000] * 4,
@@ -300,6 +313,7 @@ class Tracker:
                                 else st["melds"][0])
         state_total = len(st["hand"]) + 3 * len(committed_self_melds)
         self_river_accepted = False
+        call_cand = (st.get("last_discard"), st.get("last_discard_seat"))
         for k, side in enumerate(SIDES):
             new = list(r["rivers"].get(side) or [])
             cur = st["rivers"][k]
@@ -324,12 +338,12 @@ class Tracker:
                                 # 尚未消失的手牌当新摸牌。
                                 if k != 0 or state_total == 13:
                                     self._river_slot_map[side].update(new_slots)
-                                    st["rivers"][k] = [
-                                        t for _, t in sorted(
-                                            self._river_slot_map[side].items())]
+                                    tail = [new_slots[i] for i in sorted(new_slots)]
+                                    # st["rivers"] 是完整弃牌历史（含被鸣走的牌），
+                                    # 供 LiveModel 重放；显示槽位只负责对齐新弃牌。
+                                    st["rivers"][k] = cur + tail
                                     self._river_slot_candidate.pop(side, None)
                                     grew = True
-                                    tail = [new_slots[i] for i in sorted(new_slots)]
                             else:
                                 self._river_slot_candidate[side] = new_slots
                         elif self._river_slot_candidate.get(side) != new_slots:
@@ -386,6 +400,23 @@ class Tracker:
                         and (k != 0 or len(st["hand"]) + 3 * len(melds) in (13, 14))):
                     st["melds"][k] = melds
                     self._meld_candidate.pop(side, None)
+                    ct, cs = call_cand
+                    if len(melds) > len(cur_melds) and ct is not None and cs is not None and cs != k:
+                        for m in melds:
+                            if m in cur_melds:
+                                continue
+                            mt = [base(t) for t in (m.get("tiles") or [])]
+                            if (m.get("type") or "") not in ("chi", "pon", "kan") or not mt:
+                                continue
+                            if base(ct) not in mt:
+                                continue
+                            # pon→4 的加杠升级不消耗牌河弃牌。
+                            if len(mt) >= 4 and any(
+                                    len(om.get("tiles") or []) == 3
+                                    and all(base(t) == base(ct) for t in (om.get("tiles") or []))
+                                    for om in cur_melds):
+                                continue
+                            self._remove_called_slot(SIDES[cs], ct)
                 else:
                     self._meld_candidate[side] = melds
             else:
@@ -399,6 +430,7 @@ class Tracker:
                 and self_melds == st["melds"][0]
                 and not self_river_will_commit
                 and not self_meld_will_commit
+                and not self_river_indexed
                 and len(raw_self_river) <= len(st["rivers"][0])):
             diff = Counter(st["hand"]) - Counter(hand)
             missing = [t for t, n in diff.items() for _ in range(n)]

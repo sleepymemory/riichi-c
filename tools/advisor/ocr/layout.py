@@ -558,6 +558,13 @@ def river_slots(img, side, with_index=False):
     return boxes
 
 
+def left_meld_box_ok(box) -> bool:
+    """左家副露框的几何校验：沿斜线且不落入竖排手牌列（x≈310–540）。"""
+    cx = (box[0] + box[2]) / 2
+    cy = (box[1] + box[3]) / 2
+    return cx < 310 and abs(cx - (640 - 0.392 * cy)) < 100
+
+
 def meld_slots(img, side):
     arr = _as_arr(img)
     region = self_meld_region(arr) if side == "self" else MELD_REGION.get(side)
@@ -587,13 +594,10 @@ def meld_slots(img, side):
         # 「2 张正面 + ankan_backs」的既有路径识别（f03525 右家 1m 杠）。
         boxes = [b for b in boxes if orange_frac(b) <= 0.5]
     if side == "left":
-        # 左家手牌少时把副露往右上推成斜线；按斜线过滤，避免把自家手牌左端
-        # （x≈300, y≥1280）或左侧按钮误当成副露。
-        def on_left_line(b):
-            cx = (b[0] + b[2]) / 2
-            cy = (b[1] + b[3]) / 2
-            return abs(cx - (640 - 0.392 * cy)) < 100
-        boxes = [b for b in boxes if on_left_line(b)]
+        # 左家副露竖着排在最左侧（x<310），手牌在其右侧（x≈310–540）。
+        # 只靠原来的斜线会把竖排手牌底部误当成副露（f01477：四家都没有副露，
+        # 却把手牌读成 5pr/6p/7p 的吃，随后 LiveModel 找不到被鸣的牌而失步）。
+        boxes = [b for b in boxes if left_meld_box_ok(b)]
     return sorted(boxes, key=lambda f: (f[1] if side != "self" else f[0], f[0]))
 
 
