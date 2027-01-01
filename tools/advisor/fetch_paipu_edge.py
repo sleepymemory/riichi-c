@@ -15,7 +15,11 @@
     任一不满足就拒绝；主号 19421607 永远拒绝，绝不作 fallback。
   - Edge 必须是有界面模式，窗口可见/前台，并带防遮挡/防节流 flags；窗口被遮挡时
     `document.visibilityState=hidden`，Unity 会 heartbeat timeout。
-  - 抓完无论成功失败都会关闭新建的 tab（`/json/close/<id>`），不在浏览器里留堆积。
+  - win_ws3.ps1 优先复用已经打开的 `game.maj-soul.com` 标签页并导航到牌谱页；同一
+    profile 已有游戏大厅页时不再新开第二个游戏 tab（新 tab 常卡在 Unity「登入中」、
+    抓不到 WebSocket）。只有不存在游戏标签页时才新建。
+  - 抓完只关闭**新建**的 tab（`/json/close/<id>`）；复用的标签页保持打开（它可能
+    就是大厅页，误关可能是最后一个 tab 导致整个 Edge 退出）。
 
 依赖：Windows PowerShell 5.1 + 已登录小号的 Edge（启动参数 --remote-debugging-port=9222，
 `--user-data-dir=C:\\Users\\Guoch\\dsh_edge_prof`，有界面模式），以及本仓库的
@@ -399,9 +403,20 @@ def verify_account(info: dict, expected: str) -> str:
     return actual
 
 
+def _parse_tab_info(stdout: str) -> tuple[str | None, bool]:
+    """解析 win_ws3.ps1 的 `tab=<id> mode=reuse|new <url>` 行。
+
+    返回 (tab_id, reused)。旧版脚本没有 mode= 字段且总是新建 tab，按新建处理。
+    """
+    m = re.search(r"(?m)^tab=([0-9A-Fa-f]+)\b([^\r\n]*)", stdout or "")
+    if not m:
+        return None, False
+    mode = re.search(r"\bmode=(reuse|new)\b", m.group(2) or "")
+    return m.group(1), bool(mode and mode.group(1) == "reuse")
+
+
 def _parse_tab_id(stdout: str) -> str | None:
-    m = re.search(r"(?m)^tab=([0-9A-Fa-f]+)\b", stdout or "")
-    return m.group(1) if m else None
+    return _parse_tab_info(stdout)[0]
 
 
 def close_tab(ps_exe: str, port: int, tab_id: str) -> None:
@@ -428,9 +443,11 @@ def close_tab(ps_exe: str, port: int, tab_id: str) -> None:
 def capture_frames(ps_exe: str, ws_ps1: str, port: int, url: str, seconds: int,
                    frames_win: str, frames_wsl: str,
                    state: dict | None = None) -> tuple[list[dict], str | None]:
-    """调用 win_ws3.ps1 新建 tab、导航并抓 WebSocket 帧。返回 (frames, tab_id)。
+    """调用 win_ws3.ps1 导航（优先复用已有 game 标签页，没有才新建）并抓 WebSocket 帧。
 
-    state 用于失败时也把 tab_id 传出去，让调用方 finally 能关闭新建的 tab。
+    返回 (frames, tab_id)。state 会记录 tab_id 与 tab_reused（失败/超时也记录已输出的
+    部分），调用方据此决定是否关闭 tab：只有新建的 tab 才 close_tab；复用的标签页
+    可能是游戏大厅/牌谱页，不能误关。
     """
     r = _run_ps(
         ps_exe,
@@ -438,11 +455,19 @@ def capture_frames(ps_exe: str, ws_ps1: str, port: int, url: str, seconds: int,
          "-Seconds", str(seconds), "-Out", frames_win],
         timeout=seconds + 60,
     )
-    tab_id = _parse_tab_id(r["stdout"])
-    if state is not None and tab_id:
-        state["tab_id"] = tab_id
+    tab_id, reused = _parse_tab_info(r["stdout"])
+    if state is not None:
+        if tab_id:
+            state["tab_id"] = tab_id
+        state["tab_reused"] = bool(tab_id and reused)
     if r["timed_out"]:
-        fail("CAPTURE", 4, f"win_ws3.ps1 超时（{seconds}s）；已请求关闭新建 tab（如已创建）")
+        if tab_id and reused:
+            detail = f"复用的已有标签页 {tab_id} 不会关闭（可能仍停在牌谱页/加载中）"
+        elif tab_id:
+            detail = f"已请求关闭新建的标签页 {tab_id}"
+        else:
+            detail = "尚未创建/复用标签页"
+        fail("CAPTURE", 4, f"win_ws3.ps1 超时（{seconds}s）；{detail}")
     if r["rc"] != 0:
         fail("CAPTURE", 4, f"win_ws3.ps1 失败（rc={r['rc']}）：{_tail(r)}")
     frames_path = Path(frames_wsl)
@@ -462,9 +487,14 @@ def capture_frames(ps_exe: str, ws_ps1: str, port: int, url: str, seconds: int,
     except Exception as e:  # noqa: BLE001
         fail("CAPTURE", 4, f"读取帧文件失败：{e}")
     if not frames:
+        hint = ""
+        if reused:
+            hint = ("；本次复用了已有的 game 标签页，若它卡在「登入中」/未加载，"
+                    "先在 Edge 里让大厅页正常显示后再重试")
         fail(
             "CAPTURE", 4,
-            f"抓到的 WebSocket 帧为 0（页面未登录/未加载/牌谱未找到？）；stdout 末尾：{r['stdout'][-300:].strip()}",
+            f"抓到的 WebSocket 帧为 0（页面未登录/未加载/牌谱未找到？{hint}）；"
+            f"stdout 末尾：{r['stdout'][-300:].strip()}",
         )
     return frames, tab_id
 
@@ -589,7 +619,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, default=int(os.environ.get("MAJSOUL_CDP_PORT", "9222")),
                     help="Edge 远程调试端口（默认 9222，或环境变量 MAJSOUL_CDP_PORT）")
     ap.add_argument("--seconds", type=int, default=60,
-                    help="打开牌谱 tab 后抓 WebSocket 帧的时长（默认 60s）")
+                    help="导航到牌谱页（优先复用已有 game 标签页，没有才新建）后抓 "
+                         "WebSocket 帧的时长（默认 60s）")
     ap.add_argument("--expected-account-id", default="",
                     help="期望小号在 localStorage.webgl_crash_user_v1 的值（默认 121709，"
                          "或环境变量 EXPECTED_ALT_ACCOUNT_ID）")
@@ -682,8 +713,15 @@ def main(argv: list[str] | None = None) -> int:
         return _write_success(doc, out, idx, len(frames))
     finally:
         tab_id = tab_id or state.get("tab_id")
-        if tab_id:
+        reused = bool(state.get("tab_reused"))
+        if tab_id and not reused:
             close_tab(ps_exe, a.port, tab_id)
+        elif tab_id:
+            print(
+                f"REUSED_TAB tab={tab_id}（复用的已有 game 标签页保持打开；"
+                "按技能收尾时关闭整个小号 Edge）",
+                file=sys.stderr,
+            )
         if a.keep_frames:
             if Path(frames_wsl).is_file():
                 print(f"FRAMES_KEPT {frames_wsl}", file=sys.stderr)

@@ -116,6 +116,102 @@ class TestFetchPaipuEdge(unittest.TestCase):
         with mock.patch.object(edge, "_run_ps", return_value=one):
             self.assertEqual(edge.check_edge_profile("powershell.exe", 9222)[0]["pid"], 1)
 
+    def test_parse_tab_info(self):
+        self.assertEqual(
+            edge._parse_tab_info(
+                "tab=1A2B mode=reuse https://game.maj-soul.com/1/?paipu=x\n"),
+            ("1A2B", True),
+        )
+        self.assertEqual(
+            edge._parse_tab_info("msgs=9\ntab=1A2B mode=new about:blank\n"),
+            ("1A2B", False),
+        )
+        # 旧版脚本没有 mode=，总是新建 tab，应按新建处理。
+        self.assertEqual(edge._parse_tab_info("tab=1A2B about:blank\n"), ("1A2B", False))
+        self.assertEqual(edge._parse_tab_info("no tab line"), (None, False))
+
+    def test_win_ws3_prefers_existing_game_tab(self):
+        src = (Path(edge.HERE) / "win_ws3.ps1").read_text(encoding="utf-8")
+        self.assertIn("type -eq 'page'", src)
+        self.assertIn("game.maj-soul.com", src)
+        self.assertLess(src.index("/json/list"), src.index("/json/new"))
+        self.assertIn("mode=", src)
+        self.assertIn("[switch]$NewTab", src)
+
+    def test_capture_frames_reports_reuse_and_new(self):
+        good = make_frame()
+        for mode, expect_reused in (("reuse", True), ("new", False)):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as td:
+                fp = Path(td) / "frames.json"
+                fp.write_text(
+                    json.dumps([{"len": len(good), "data": good}]), encoding="utf-8")
+                stdout = (
+                    f"tab=ABC123 mode={mode} https://game.maj-soul.com/1/?paipu={UUID1}\n"
+                    "msgs=10 frames=1 out=x\n"
+                )
+                r = {"rc": 0, "stdout": stdout, "stderr": "", "timed_out": False}
+                state = {}
+                with mock.patch.object(edge, "_run_ps", return_value=r):
+                    frames, tid = edge.capture_frames(
+                        "powershell.exe", "win_ws3.ps1", 9222,
+                        f"https://game.maj-soul.com/1/?paipu={UUID1}", 5,
+                        r"C:\Temp\frames.json", str(fp), state)
+                self.assertEqual(tid, "ABC123")
+                self.assertEqual(state.get("tab_id"), "ABC123")
+                self.assertIs(state.get("tab_reused"), expect_reused)
+                self.assertEqual(len(frames), 1)
+
+    def test_capture_frames_timeout_keeps_reuse_state(self):
+        r = {
+            "rc": None,
+            "stdout": "tab=ABC123 mode=reuse https://game.maj-soul.com/1/\n",
+            "stderr": "",
+            "timed_out": True,
+        }
+        state = {}
+        with mock.patch.object(edge, "_run_ps", return_value=r):
+            with self.assertRaises(edge.FetchError) as cm:
+                edge.capture_frames(
+                    "powershell.exe", "win_ws3.ps1", 9222, "u", 5,
+                    "x", "/nonexistent/frames.json", state)
+        self.assertEqual(cm.exception.stage, "CAPTURE")
+        self.assertEqual(cm.exception.code, 4)
+        self.assertEqual(state.get("tab_id"), "ABC123")
+        self.assertTrue(state.get("tab_reused"))
+        self.assertIn("不会关闭", str(cm.exception))
+
+    def _run_capture_main(self, reused: bool):
+        good = make_frame()
+
+        def fake_capture(ps_exe, ws_ps1, port, url, seconds, fw, fsl, state=None):
+            if state is not None:
+                state["tab_id"] = "ABC123"
+                state["tab_reused"] = reused
+            return [{"len": len(good), "data": good}], "ABC123"
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / f"{UUID1}.json"
+            with mock.patch.object(edge, "ensure_ps1"), \
+                    mock.patch.object(edge, "check_edge_profile", return_value=[{"pid": 1}]), \
+                    mock.patch.object(edge, "verify_edge_process", return_value=1), \
+                    mock.patch.object(edge, "check_account", return_value={}), \
+                    mock.patch.object(edge, "verify_account", return_value="121709"), \
+                    mock.patch.object(edge, "capture_frames", side_effect=fake_capture), \
+                    mock.patch.object(edge, "close_tab") as close:
+                rc = edge.main([UUID1, "--out", str(out)])
+            self.assertEqual(rc, 0)
+            self.assertTrue(out.is_file())
+            return close
+
+    def test_main_does_not_close_reused_tab(self):
+        close = self._run_capture_main(reused=True)
+        close.assert_not_called()
+
+    def test_main_closes_new_tab(self):
+        close = self._run_capture_main(reused=False)
+        close.assert_called_once()
+        self.assertEqual(close.call_args.args[-1], "ABC123")
+
     def test_offline_main_writes_600(self):
         good = make_frame()
         with tempfile.TemporaryDirectory() as td:

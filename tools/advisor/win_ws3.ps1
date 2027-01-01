@@ -2,11 +2,29 @@ param(
   [int]$Port = 9222,
   [string]$Url = '',
   [int]$Seconds = 45,
-  [string]$Out = (Join-Path $env:TEMP 'ws3.json')
+  [string]$Out = (Join-Path $env:TEMP 'ws3.json'),
+  [switch]$NewTab
 )
 $ErrorActionPreference = 'Stop'
-$t = Invoke-RestMethod -Method Put "http://127.0.0.1:$Port/json/new"
-Write-Output ("tab=" + $t.id + " " + $t.url)
+# Prefer the already-open game tab: creating a second game tab in the same logged-in
+# profile often gets stuck on the Unity "登入中" screen and never opens a WebSocket.
+# Only create a new tab when no game tab exists (or -NewTab is passed explicitly).
+$reused = $false
+$t = $null
+if (-not $NewTab) {
+  try {
+    $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/list" -ErrorAction Stop
+    $t = @($targets) | Where-Object { $_.type -eq 'page' -and $_.url -like '*game.maj-soul.com*' } | Select-Object -First 1
+    if ($t) { $reused = $true }
+  } catch { $t = $null }
+}
+if (-not $t) {
+  $t = Invoke-RestMethod -Method Put "http://127.0.0.1:$Port/json/new"
+  $reused = $false
+}
+$mode = if ($reused) { 'reuse' } else { 'new' }
+# tab=<id> mode=reuse|new <url>; callers must close only mode=new tabs.
+Write-Output ("tab=" + $t.id + " mode=" + $mode + " " + $t.url)
 $ws = New-Object System.Net.WebSockets.ClientWebSocket
 $ct = New-Object System.Threading.CancellationTokenSource
 $ct.CancelAfter(($Seconds + 15) * 1000)

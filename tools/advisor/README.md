@@ -43,6 +43,9 @@ python3 -m tools.advisor.review --session tools/advisor/data/2026-12-11-a
 #    /home/process/repo/Mortal/miniconda3/bin/python3 -u tools/advisor/fetch_paipu_edge.py '<分享URL 或 UUID>'
 #    校验：9222 监听进程带 --user-data-dir=C:\Users\Guoch\dsh_edge_prof，
 #    且页面 localStorage.webgl_crash_user_v1 == "121709"；不读凭据、不用主号。
+#    标签页：win_ws3.ps1 优先复用已打开的 game.maj-soul.com 标签页并导航到牌谱页
+#    （没有才新建；同一 profile 已有大厅页时不要新开第二个游戏 tab，容易卡「登入中」）；
+#    抓完只关闭新建的 tab，复用的标签页保持打开，不要误关大厅/最后一个 tab。
 #    只在抓牌谱时启动小号 Edge，抓完立即关闭该 profile（不常驻）。
 #    完整启动流程/账号约束见 skill `majsoul-session`
 # 2) --me 是你自己的座位（0=东起，按牌谱里的绝对座位）
@@ -134,7 +137,10 @@ tools/advisor/data/<会话名>/
   `WIN_REC_CTL` 覆盖；`live.py` 目前是 CLI，实时状态与建议见 `--help`。
 - 牌谱抓取经 9222 小号 Edge：`win_ws3.ps1`（抓 WebSocket 帧）与 `win_cdp.ps1`（页面检查）
   在 `tools/advisor/`；`fetch_paipu_edge.py` 会在 Windows `%TEMP%` 缺少或副本不同步时从仓库
-  覆盖复制，也可用 `WS_PS1`/`CDP_PS1` 覆盖。Edge 必须带
+  覆盖复制，也可用 `WS_PS1`/`CDP_PS1` 覆盖。`win_ws3.ps1` 优先复用已打开的
+  `game.maj-soul.com` 标签页并用 `Page.navigate` 导航到牌谱页，只有不存在时才新建 tab；
+  `fetch_paipu_edge.py` 只关闭新建的 tab，复用的标签页保持打开（不新开第二个游戏 tab，
+  避免卡「登入中」，也不误关可能是唯一 tab 的大厅页）。Edge 必须带
   `--user-data-dir=C:\Users\Guoch\dsh_edge_prof`、`--remote-debugging-port=9222`，窗口可见/前台
   并带防遮挡/防节流 flags；**只在抓牌谱时按需启动，抓完立即关闭该 profile 的全部 Edge 进程，
   不常驻**。启动、录制/悬浮窗与关闭流程见 skill `majsoul-session`。
