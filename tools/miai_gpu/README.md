@@ -149,6 +149,18 @@ decisions) all keys match, probs max abs diff 7.7e-4 (float16 rounding),
 argmax diffs 0, 0 missing/fallback; 8 games took 8.1 s with 4 workers (~4,420
 frames/s).
 
+Full run (all 10 shards `build/rh_miai_1000/p0..p9`, output per shard in
+`build/miai_labels_gpu/p0..p9`): **1000 games, 716,808 decisions** (direct
+710,107 / synth 6,633 / fallback 68 / missing 0 / errors 0), **4,548,988
+frames in 745.7 s (~12.4 min) at 6,100 frames/s** with 4 fp32 workers, 16 MB
+of `.npz` labels.  The CPU pilot did 8 games in 100.4 s (12.5 s/game; 56
+decisions/s) vs GPU 0.75 s/game (960 decisions/s) — about **17x** faster
+with the same 4 workers.  Precision trade-off on shard p0 (100 games,
+71,213 decisions) vs fp32: `tf32` 66.1 s (+9%), probs max abs 0.009,
+17 argmax flips; `bf16` 63.5 s (+16%), max abs 0.067, 270 argmax flips.
+`fp32` stays the default for training labels; the GPU forward is not the
+bottleneck once projection/IO are included.
+
 **Temporal-window bug fixed 2027-01-01:** `_temporal_mask` previously allowed
 new-chunk keys older than the 128-frame window whenever a single chunk was
 longer than the window (`T > 128`), which silently corrupted probs ~0.01–0.16
