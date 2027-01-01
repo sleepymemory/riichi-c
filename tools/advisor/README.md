@@ -57,6 +57,28 @@ python3 -m tools.advisor.pipeline paipu.json --session ... --me 2 --apply
 - `--apply` 只写没有 `label` 的帧，不覆盖人工结果；置信度低的帧不写，打印在 summary 里。
 - 牌谱也能导出 mjai：`python3 -m tools.advisor.paipu mjai paipu.json --me 2 --out game.jsonl`。
 
+**批量抓取某玩家最近对局（牌谱屋 + 9222 小号 Edge）**
+
+```bash
+# 1) 牌谱屋列出玩家最近 100 局 4 人对局（读页面 DOM，无需登录；只要求 9222 是小号 profile）
+python3 -u tools/advisor/amae_player_games.py list --player 33336 --count 100
+#    → tools/advisor/data/amae_player_<player>_<count>.json（manifest，权限 600）
+# 2) 逐局抓原始牌谱 JSON（先 --limit 5 试水；已存在且 >2000 字节的自动跳过；
+#    局间 sleep 2.5s，最多 3 次连续失败即中止；抓完关闭 9222 小号 Edge）
+python3 -u tools/advisor/amae_player_games.py fetch --limit 5
+python3 -u tools/advisor/amae_player_games.py fetch          # 全部（可重复执行续抓）
+# 一步完成：list + fetch
+python3 -u tools/advisor/amae_player_games.py all --player 33336 --count 100 --limit 5
+```
+
+- 牌谱屋 4 人模式 id：502（天/HB）、16（王座/Thr）、15（王座东）；该玩家未打过的模式页面会
+  重定向到默认模式，`list_games` 按最终 URL 路径判断并跳过。只取 4 人对局，不抓 3 人。
+- 抓取前脚本会跑 `check_account`：9222 必须是 `dsh_edge_prof` 小号（121709），主号直接拒绝。
+  若页面停在登录页（错误码 109「登入已過期」），抓帧会是 0 帧；此时需要用户在小号 Edge 窗口
+  **手动重新登录**后再跑 fetch，脚本不会代输账号密码。
+- manifest/牌谱都在 `tools/advisor/data/`（gitignore）。manifest 字段：
+  `uuid/href/room/rank/target/players/date/ts_ms/mode`，按时间倒序、uuid 去重。
+
 ## 牌谱解析器
 
 `paipu.py`：对局 paipu JSON → 事件流 + 每个决策点（打牌/立直/吃碰杠/和牌）的 FrameState。
