@@ -122,6 +122,14 @@ class TestLiveWatchRiichiPause(unittest.TestCase):
         self.assertIn("model out of sync", payload["extra"])
         fake_suggest.suggest_obs.assert_not_called()
 
+    def test_startup_not_ready_is_waiting_not_error(self):
+        # 起手 14 张但 dora 指示牌还没识别全（Group A）：应显示 waiting，不是 error。
+        payload, fake_suggest = self._run([False] * 4, ready=False)
+        self.assertEqual(payload["status"], "waiting")
+        self.assertEqual(payload["top"], [])
+        self.assertIn("model not ready yet", payload["extra"])
+        fake_suggest.suggest_obs.assert_not_called()
+
     def test_advice_recovers_after_next_sync_succeeds(self):
         import itertools
         state = _state([False] * 4)

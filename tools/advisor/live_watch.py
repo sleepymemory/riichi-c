@@ -35,6 +35,10 @@ from tools.advisor.live import Tracker
 from tools.advisor.live_model import LiveModel
 from tools.advisor.ocr import layout as L
 
+# 连续多少帧「非牌桌」后清空 Tracker + LiveModel。结果画面/局间/录制断档时
+# 旧状态不能带进下一局；连续 2 帧才 reset，避免单帧误判或动画闪烁误清。
+NONTABLE_RESET_FRAMES = 2
+
 
 def latest_frame(win_dir: Path):
     """返回 (jpg路径, frame_ms, 状态)。状态: frame / stopped / none。
@@ -290,6 +294,7 @@ def main(argv=None) -> int:
         out = Path(a.out) if a.out else win_dir.parent / "live_advice.json"
 
     tr = Tracker(a.hand_model, a.tile_model)
+    nontable_run = 0
     live_model = LiveModel()
     sess = suggest.load_session()
     miai = None
@@ -315,10 +320,21 @@ def main(argv=None) -> int:
                else out.with_name(out.stem + "_heartbeat.json"))
 
     def process(frame: Path, frame_ms, info: str = "") -> dict:
-        nonlocal last_status, last_write
+        nonlocal tr, nontable_run, last_status, last_write
         arr = np.asarray(L.norm_image(Image.open(frame).convert("RGB")))
-        st = tr.update(arr)
+        tr.update(arr)
         res = tr.last_result or {}
+        if not res.get("table"):
+            nontable_run += 1
+            if nontable_run == NONTABLE_RESET_FRAMES:
+                # 结果画面 / 局间 / 录制断档后的非桌 gap：旧 Tracker 与 LiveModel
+                # 状态会带进下一局（旧 live 在 g4 曾因此整局 model not synchronized）。
+                # 每段连续非桌只 reset 一次；回到牌桌后再重新累计。
+                tr = Tracker(a.hand_model, a.tile_model)
+                live_model.reset()
+                res = {}
+        else:
+            nontable_run = 0
         raw_hand = sorted(res.get("hand") or [])
         self_melds = (res.get("melds") or {}).get("self") or []
         total = len(raw_hand) + 3 * len(self_melds)
@@ -357,6 +373,11 @@ def main(argv=None) -> int:
             # 1s）。绝不能用旧模型顶替，等后续帧同步成功再自动恢复。
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra="model out of sync; waiting for OCR recovery")
+        elif not live_model.ready:
+            # 还没建好模型（如起手 14 张但 dora 指示牌还没识别出来）：是开局
+            # 过渡帧，不是错误；等 dora/手牌齐了自动启动。
+            payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
+                                   extra="model not ready yet; waiting for start info")
         elif total == 13:
             state_hand = state.get("hand") or []
             state_melds = (state.get("melds") or [[]])[0]
@@ -485,6 +506,7 @@ def main(argv=None) -> int:
                 # 硬超时：可能是识别/模型异常组合；重建 Tracker 防止半更新状态
                 # 延续到下一帧。看门狗另有心跳，用于连 signal 都进不去的死锁。
                 tr = Tracker(a.hand_model, a.tile_model)
+                nontable_run = 0
                 live_model.reset()
                 if miai is not None:
                     try:
