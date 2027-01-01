@@ -38,6 +38,25 @@ published by third parties on Hugging Face and carry their own terms. Verify the
 license and provenance of any checkpoint before use; they are **not** covered by
 this repository's license.
 
+## MIAI native engine (optional, local-only)
+
+The optional live-advisor path (`tools/advisor/miai_engine.py`, `--engine miai|shadow`)
+can call **Miai Mahjong by nanomena** (<https://riichi.miai.moe/>) through the
+`nanomena/mikiri` native library (`build/miai/native/libmikiri_c.so`, MIT,
+Copyright 2026 nanomena) and the `riichi-4p-2613.safetensors` weights. The weights
+are **not** distributed in this repository and are governed by the **Miai Model
+License 1.0** (<https://riichi.miai.moe/>). That license allows use, copying,
+research, modification, fine-tuning, distillation and commercial use; private/local
+use does not require publication. Redistributing the weights, or distilled/derived
+weights, requires keeping the same license with its full text and copyright notice,
+crediting "Miai Mahjong by nanomena" with a link to <https://riichi.miai.moe/>, and
+stating what was modified and whether distillation was used. This integration is a
+modification (mjai event sanitization, incremental session sync with snapshot
+rollback, and MIAI policy → live advice payload mapping); no MIAI weights are
+committed. Earlier `distill_miai_v*` student checkpoints (v1–v4) are trained by
+distilling MIAI and therefore count as MIAI-derived weights: do not redistribute
+them without that license, attribution and modification/distillation notice.
+
 ## Trademark
 
 "Mortal" is used only to describe the upstream project this work derives from.

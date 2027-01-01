@@ -12,6 +12,7 @@ Usage (from the repo root):
     python3 -m tools.advisor.session_start --force    # restart, new session
     python3 -m tools.advisor.session_start --status   # read-only status
     python3 -m tools.advisor.session_start --stop     # stop everything
+    python3 -m tools.advisor.session_start --engine shadow  # MIAI shadow (display stays ONNX)
 """
 from __future__ import annotations
 
@@ -332,7 +333,19 @@ def _start_overlay_if_missing() -> bool:
     return True
 
 
-def _fresh_start(session: str | None) -> tuple[str, int, int]:
+def _guard_cmd(win_dir: str, jsonl: str, engine: str = "onnx") -> list[str]:
+    """Build the live_guard argv. Default engine keeps the old command unchanged.
+
+    Non-onnx engines are appended so live_guard forwards them to live_watch.
+    """
+    cmd = [PY, "-u", "-m", "tools.advisor.live_guard",
+           "--win-dir", win_dir, "--out", ADVICE, "--jsonl", jsonl]
+    if engine != "onnx":
+        cmd += ["--engine", engine]
+    return cmd
+
+
+def _fresh_start(session: str | None, engine: str = "onnx") -> tuple[str, int, int]:
     _stop_all()
     _copy_tmp_scripts()
     LIVE_DIR.mkdir(parents=True, exist_ok=True)
@@ -360,8 +373,7 @@ def _fresh_start(session: str | None) -> tuple[str, int, int]:
     guard_log = open(LIVE_DIR / "live_guard.out", "ab")
     jsonl = str(LIVE_DIR / f"advice-live-{_dt.datetime.now():%Y%m%d}.jsonl")
     guard_proc = subprocess.Popen(
-        [PY, "-u", "-m", "tools.advisor.live_guard",
-         "--win-dir", _wsl_path(win_dir), "--out", ADVICE, "--jsonl", jsonl],
+        _guard_cmd(_wsl_path(win_dir), jsonl, engine),
         cwd=str(REPO), stdin=subprocess.DEVNULL, stdout=guard_log,
         stderr=subprocess.STDOUT, start_new_session=True)
     _start_overlay_if_missing()
@@ -381,6 +393,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--session", default="", help="session directory name (default ms-YYYY-MM-DD-HHMM)")
     ap.add_argument("--status", action="store_true", help="print read-only status")
     ap.add_argument("--stop", action="store_true", help="stop recorder, advisor and overlay")
+    ap.add_argument("--engine", choices=("onnx", "miai", "shadow"), default="onnx",
+                    help="live_watch 建议引擎（默认 onnx；旧行为不变）")
     args = ap.parse_args(argv)
 
     if args.status:
@@ -401,12 +415,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.force:
-        _fresh_start(args.session or None)
+        _fresh_start(args.session or None, args.engine)
     elif _healthy(state):
-        print("already running; leaving services untouched (use --force to restart)")
+        if args.engine != "onnx":
+            print("already running; leaving services untouched "
+                  f"(use --force to restart with --engine {args.engine})")
+        else:
+            print("already running; leaving services untouched (use --force to restart)")
     else:
         _print_state(state, "before: ")
-        _fresh_start(args.session or None)
+        _fresh_start(args.session or None, args.engine)
 
     # wait for live_watch to write fresh advice/heartbeat
     deadline = time.time() + 15.0

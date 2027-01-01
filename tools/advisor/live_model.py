@@ -125,6 +125,10 @@ def _pick_actual(base_name: str, candidates, want_red: bool | None = None) -> st
     return base_name
 
 
+# 局 key 单帧抖动保护：bakaze/kyoku/honba 连续 2 帧一致才认作换局。
+ROUND_KEY_CONFIRM_FRAMES = 2
+
+
 class LiveModel:
     """把 ``live.Tracker`` 的状态同步到 libriichi PlayerState。"""
 
@@ -141,6 +145,8 @@ class LiveModel:
         self._riichi_done = [False] * 4
         self._riichi_pending = {}
         self._no_draw = [False] * 4
+        self._pending_key: tuple | None = None
+        self._pending_key_n = 0
 
     # --------------------------------------------------------------- lifecycle
     def reset(self) -> None:
@@ -153,6 +159,8 @@ class LiveModel:
         self._riichi_done = [False] * 4
         self._riichi_pending = {}
         self._no_draw = [False] * 4
+        self._pending_key = None
+        self._pending_key_n = 0
 
     def _emit(self, model: ModelState | None, events: list[dict[str, Any]],
               event: dict[str, Any]) -> ModelState:
@@ -200,8 +208,24 @@ class LiveModel:
             return self.ready
         try:
             key = self._round_key_of(st)
-            if self.model is not None and (key != self.round_key or self._empty_round(st)):
+            if self.model is not None and self._empty_round(st):
+                # 牌桌清空（局间/结果画面）：立即复位，不等 key 确认。
                 self.reset()
+            elif self.model is not None and key != self.round_key:
+                # 单帧 OCR 把 bakaze/kyoku 误读成相邻局时不能立刻 reset——
+                # 否则本局中途重建失败，模型会卡到下一局（g3 f04409–f04418）。
+                if key == self._pending_key:
+                    self._pending_key_n += 1
+                else:
+                    self._pending_key, self._pending_key_n = key, 1
+                if self._pending_key_n < ROUND_KEY_CONFIRM_FRAMES:
+                    self.error = (f"round key change pending ({self._pending_key_n}/"
+                                  f"{ROUND_KEY_CONFIRM_FRAMES}): {self.round_key} -> {key}")
+                    return False
+                self.reset()
+            else:
+                self._pending_key = None
+                self._pending_key_n = 0
             if self.model is None or not self.ready:
                 self.round_key = key
                 if self._try_start(st):

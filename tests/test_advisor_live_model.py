@@ -272,6 +272,7 @@ class TestLiveModel(unittest.TestCase):
         doc = paipu.load(str(path), me)
         lm = LiveModel()
         sim = TrackerLike(me)
+
         for i, ev in enumerate(doc.mjai):
             if ev.get("type") == "reach" and ev.get("actor") != me:
                 sim.riichi[ev["actor"]] = True
@@ -302,6 +303,15 @@ class TestLiveModel(unittest.TestCase):
         doc = paipu.load(str(path), me)
         lm = LiveModel()
         sim = TrackerLike(me)
+
+        def sync_ok(st):
+            # 换局 key 现在需连续两帧确认；这个用例按「事件」而非逐帧调用 sync，
+            # 所以首次看到新 key 时补一次同步即可。
+            if lm.sync(st):
+                return True
+            if lm.error and lm.error.startswith("round key change pending"):
+                return lm.sync(st)
+            return False
         for i, ev in enumerate(doc.mjai):
             if (ev.get("type") == "tsumo" and ev.get("actor") == me
                     and len(sim.hands[me]) == 13
@@ -309,7 +319,7 @@ class TestLiveModel(unittest.TestCase):
                 nxt = doc.mjai[i + 1]
                 if nxt.get("type") != "dahai" or nxt.get("actor") != me:
                     sim.update(ev)
-                    self.assertTrue(lm.sync(sim.state()), lm.error)
+                    self.assertTrue(sync_ok(sim.state()), lm.error)
                     continue
                 # 同步到摸牌前；随后把「摸牌+弃牌」一起喂给模型，模拟 Tracker
                 # 在单帧里直接看到 13 张新手牌和一张新弃牌。
@@ -345,7 +355,7 @@ class TestLiveModel(unittest.TestCase):
                                  Counter(base(t) for t in ocr_hand))
                 return
             sim.update(ev)
-            self.assertTrue(lm.sync(sim.state()), lm.error)
+            self.assertTrue(sync_ok(sim.state()), lm.error)
         self.fail("no self tsumo+dahai in test game")
 
     def test_delayed_opponent_discard_keeps_self_draw_turn(self):

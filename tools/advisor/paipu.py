@@ -165,7 +165,9 @@ class Parser:
             kyoku=self.ju + 1,
             honba=self.ben,
             kyotaku=self.kyotaku,
-            jikaze=BAKAZE[(self.ju - me) % 4],
+            # seat 序号沿出牌顺序递增（self.ju=庄家 seat），自风位 = (me - ju) % 4；
+            # 反过来写会把 S/N 对调（me=1/3 时庄家在自己左/右两家时会错）。
+            jikaze=BAKAZE[(me - self.ju) % 4],
             scores=[self.scores[(me + i) % 4] for i in range(4)],
             hand=list(self.hands[me]),
             melds=[[Meld(m["type"], list(m["tiles"]), (m["from"] - me) % 4 if m["from"] >= 0 else -1)

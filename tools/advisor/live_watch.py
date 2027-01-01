@@ -35,6 +35,10 @@ from tools.advisor.live import Tracker
 from tools.advisor.live_model import LiveModel
 from tools.advisor.ocr import layout as L
 
+# 连续多少帧「非牌桌」后清空 Tracker + LiveModel。结果画面/局间/录制断档时
+# 旧状态不能带进下一局；连续 2 帧才 reset，避免单帧误判或动画闪烁误清。
+NONTABLE_RESET_FRAMES = 2
+
 
 def latest_frame(win_dir: Path):
     """返回 (jpg路径, frame_ms, 状态)。状态: frame / stopped / none。
@@ -145,6 +149,90 @@ def pick_one_action(adv: dict, include_discard: bool = True):
     return [name, round(q, 3)]
 
 
+def _round_items(items, n: int = 5):
+    return [[str(name), round(float(q), 4)] for name, q in (items or [])[:n]]
+
+
+def miai_log_block(adv: dict | None, onnx_adv: dict | None, include_discard: bool,
+                   sync_stats: dict | None = None, advice_ms: float | None = None,
+                   fallback: str | None = None) -> dict:
+    """shadow 日志里 MIAI 与 ONNX 的对比块（不进入 live_advice.json）。"""
+    mt = pick_one_action(adv, include_discard=include_discard) if adv else None
+    ot = pick_one_action(onnx_adv, include_discard=include_discard) if onnx_adv else None
+    block = {
+        "available": adv is not None,
+        "top1": mt,
+        "onnx_top1": ot,
+        "agree": bool(mt and ot and mt[0] == ot[0]),
+        "top": _round_items((adv or {}).get("top"), 5),
+        "special": _round_items((adv or {}).get("special"), 9),
+        "legal_calls": sorted({str(n) for n, _q in (adv or {}).get("special") or []
+                               if str(n) in ("吃", "碰", "杠", "和了")}),
+    }
+    if adv is not None:
+        block["reply"] = adv.get("reply_name")
+        block["chosen_action"] = adv.get("chosen_action")
+        top = adv.get("top") or []
+        block["confidence"] = round(float(top[0][1]), 4) if top else None
+    if sync_stats is not None:
+        block["sync_ms"] = round(float(sync_stats.get("sync_ms") or 0.0), 2)
+        block["fed"] = sync_stats.get("fed")
+        block["pending"] = bool(sync_stats.get("pending"))
+    if advice_ms is not None:
+        block["advice_ms"] = round(float(advice_ms), 3)
+    if not fallback and sync_stats is not None:
+        fallback = sync_stats.get("fallback")
+    if fallback:
+        block["fallback"] = fallback
+    return block
+
+
+def choose_advice(miai, engine_mode: str, sess, obs, mask, include_discard: bool,
+                  sync_stats: dict | None = None):
+    """按 --engine 选显示用 advice，并返回 (advice, 日志对比块, 实际引擎)。
+
+    onnx 模式不调用 MIAI；miai 模式 MIAI 不可用/异常时 fallback 到 ONNX；
+    shadow 模式显示始终用 ONNX，仅额外计算 MIAI 做对比。
+    """
+    adv = None
+    miai_adv = None
+    miai_ms = None
+    fallback = None
+    used = "onnx"
+    if miai is not None and engine_mode == "miai":
+        t0 = time.perf_counter()
+        try:
+            miai_adv = miai.advice(mask, top_n=5)
+        except Exception as exc:  # noqa: BLE001 - MIAI 永不阻断建议
+            miai_adv = None
+            fallback = f"miai_error: {type(exc).__name__}: {exc}"
+        miai_ms = (time.perf_counter() - t0) * 1000.0
+        if miai_adv is not None:
+            adv = miai_adv
+            used = "miai"
+        elif fallback is None:
+            fallback = "miai_unavailable"
+    if adv is None:
+        adv = suggest.suggest_obs(sess, obs, mask, top=1)
+    if miai is not None and engine_mode == "shadow":
+        t0 = time.perf_counter()
+        try:
+            miai_adv = miai.advice(mask, top_n=5)
+        except Exception as exc:  # noqa: BLE001
+            miai_adv = None
+            fallback = f"miai_error: {type(exc).__name__}: {exc}"
+        miai_ms = (time.perf_counter() - t0) * 1000.0
+        if miai_adv is None and fallback is None:
+            fallback = "miai_unavailable"
+    comp = None
+    if miai is not None and engine_mode != "onnx":
+        onnx_adv = adv if (engine_mode == "shadow" or used == "onnx") else None
+        comp = miai_log_block(miai_adv, onnx_adv, include_discard, sync_stats,
+                              miai_ms, fallback)
+        comp["used"] = used
+    return adv, comp, used
+
+
 def riichi_paused(state: dict) -> bool:
     """自己已经立直：停止输出牌建议（悬浮窗只显示 riichi 状态）。
 
@@ -189,6 +277,11 @@ def main(argv=None) -> int:
     ap.add_argument("--hand-model", default=None)
     ap.add_argument("--tile-model", default=None)
     ap.add_argument("--once", action="store_true")
+    ap.add_argument("--engine", choices=("onnx", "miai", "shadow"), default="onnx",
+                    help="建议引擎：onnx=旧路径（默认，完全不变）；miai=用 MIAI 原生引擎；"
+                         "shadow=显示仍用 ONNX，同时计算 MIAI 并写入 JSONL 对比")
+    ap.add_argument("--miai-topk", type=int, default=48,
+                    help="MIAI 每步保留的 top-k 动作数（映射/日志用，默认 48）")
     a = ap.parse_args(argv)
 
     if a.image:
@@ -201,8 +294,22 @@ def main(argv=None) -> int:
         out = Path(a.out) if a.out else win_dir.parent / "live_advice.json"
 
     tr = Tracker(a.hand_model, a.tile_model)
+    nontable_run = 0
     live_model = LiveModel()
     sess = suggest.load_session()
+    miai = None
+    if a.engine != "onnx":
+        try:
+            from tools.advisor.miai_engine import MiaiEngine
+            miai = MiaiEngine(seat=0, top_k=a.miai_topk)
+            print(f"[live_watch] MIAI engine ready (mode={a.engine})", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[live_watch] MIAI init failed; staying on ONNX: "
+                  f"{type(exc).__name__}: {exc}", flush=True)
+            miai = None
+    # 引擎初始化失败也保留用户选择的模式：显示继续走 ONNX，但日志要留下
+    # fallback 记录，便于实盘统计 MIAI 可用性（不影响旧 onnx 默认行为）。
+    engine_mode = a.engine
     session = win_dir.name if win_dir else "image"
     last_name = None
     last_new = time.time()
@@ -213,15 +320,35 @@ def main(argv=None) -> int:
                else out.with_name(out.stem + "_heartbeat.json"))
 
     def process(frame: Path, frame_ms, info: str = "") -> dict:
-        nonlocal last_status, last_write
+        nonlocal tr, nontable_run, last_status, last_write
         arr = np.asarray(L.norm_image(Image.open(frame).convert("RGB")))
-        st = tr.update(arr)
+        tr.update(arr)
         res = tr.last_result or {}
+        if not res.get("table"):
+            nontable_run += 1
+            if nontable_run == NONTABLE_RESET_FRAMES:
+                # 结果画面 / 局间 / 录制断档后的非桌 gap：旧 Tracker 与 LiveModel
+                # 状态会带进下一局（旧 live 在 g4 曾因此整局 model not synchronized）。
+                # 每段连续非桌只 reset 一次；回到牌桌后再重新累计。
+                tr = Tracker(a.hand_model, a.tile_model)
+                live_model.reset()
+                res = {}
+        else:
+            nontable_run = 0
         raw_hand = sorted(res.get("hand") or [])
         self_melds = (res.get("melds") or {}).get("self") or []
         total = len(raw_hand) + 3 * len(self_melds)
         state = tr.state or {}
         live_model.sync(state)
+        miai_sync = None
+        if miai is not None:
+            try:
+                miai_sync = miai.sync(live_model.events)
+            except Exception as exc:  # noqa: BLE001 - 防御：MIAI 同步失败不能中断 live
+                miai_sync = {"ok": False, "fed": 0, "events": 0, "pending": True,
+                             "disabled": False,
+                             "fallback": f"sync_error: {type(exc).__name__}: {exc}"}
+        comp = None
         warnings = []
         if live_model.error:
             warnings.append(f"model sync: {live_model.error}")
@@ -246,6 +373,11 @@ def main(argv=None) -> int:
             # 1s）。绝不能用旧模型顶替，等后续帧同步成功再自动恢复。
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra="model out of sync; waiting for OCR recovery")
+        elif not live_model.ready:
+            # 还没建好模型（如起手 14 张但 dora 指示牌还没识别出来）：是开局
+            # 过渡帧，不是错误；等 dora/手牌齐了自动启动。
+            payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
+                                   extra="model not ready yet; waiting for start info")
         elif total == 13:
             state_hand = state.get("hand") or []
             state_melds = (state.get("melds") or [[]])[0]
@@ -258,7 +390,9 @@ def main(argv=None) -> int:
                     if not live_model.ready:
                         raise RuntimeError(live_model.error or "model not synchronized")
                     obs, mask = live_model.encode()
-                    adv = suggest.suggest_obs(sess, obs, mask, top=1)
+                    adv, comp, _used = choose_advice(
+                        miai, engine_mode, sess, obs, mask, include_discard=False,
+                        sync_stats=miai_sync)
                     call_legal = any(bool(mask[i]) for i in range(38, 45))
                     one = pick_one_action(adv, include_discard=False)
                     # 鸣牌窗口显示模型对「碰/吃/杠/和了/过」的首选；过也是正常建议，
@@ -293,7 +427,9 @@ def main(argv=None) -> int:
                     if not live_model.ready:
                         raise RuntimeError(live_model.error or "model not synchronized")
                     obs, mask = live_model.encode()
-                    adv = suggest.suggest_obs(sess, obs, mask, top=1)
+                    adv, comp, _used = choose_advice(
+                        miai, engine_mode, sess, obs, mask, include_discard=True,
+                        sync_stats=miai_sync)
                     one = pick_one_action(adv)
                     if one is None:
                         payload = make_payload("waiting_turn", tr, frame, frame_ms, session,
@@ -317,10 +453,25 @@ def main(argv=None) -> int:
         if log_path:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             if payload["status"] in ("advice", "call"):
-                row = payload
+                row = dict(payload)
             else:
                 row = {k: payload.get(k) for k in
                        ("ts", "status", "session", "frame", "frame_ms", "extra")}
+            if engine_mode != "onnx":
+                row["engine"] = engine_mode
+                if comp is not None:
+                    row["miai"] = comp
+                elif miai is None:
+                    row["miai"] = {"available": False, "fallback": "init_failed"}
+                elif miai_sync is not None:
+                    row["miai"] = {
+                        "sync_ms": round(float(miai_sync.get("sync_ms") or 0.0), 2),
+                        "fed": miai_sync.get("fed"),
+                        "events": miai_sync.get("events"),
+                        "pending": bool(miai_sync.get("pending")),
+                        "disabled": bool(miai_sync.get("disabled")),
+                        "fallback": miai_sync.get("fallback"),
+                    }
             with log_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         return payload
@@ -355,7 +506,13 @@ def main(argv=None) -> int:
                 # 硬超时：可能是识别/模型异常组合；重建 Tracker 防止半更新状态
                 # 延续到下一帧。看门狗另有心跳，用于连 signal 都进不去的死锁。
                 tr = Tracker(a.hand_model, a.tile_model)
+                nontable_run = 0
                 live_model.reset()
+                if miai is not None:
+                    try:
+                        miai.reset()
+                    except Exception:  # noqa: BLE001
+                        pass
                 payload = make_payload("error", tr, frame, frame_ms, session,
                                        extra=f"frame timeout: {exc}")
                 atomic_write(out, payload)

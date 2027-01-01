@@ -144,3 +144,11 @@ Third-party algorithms, tables and runtime dependencies are listed in
 
 No model weights are distributed here. Community Mortal checkpoints carry their own
 terms; obtain and verify them yourself before use.
+
+The optional live-advisor MIAI path (`tools/advisor/miai_engine.py`,
+`--engine miai|shadow`) uses **Miai Mahjong by nanomena**
+(<https://riichi.miai.moe/>) and its native `mikiri` runtime; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the
+**Miai Model License 1.0** reference, attribution, modification and distillation
+notes. MIAI weights (`riichi-4p-2613.safetensors`) and MIAI-distilled student
+weights are local-only and must not be redistributed without that license.
