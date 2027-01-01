@@ -218,6 +218,13 @@ python3 -m tools.advisor.live_guard \
   --jsonl tools/advisor/data/live/advice-live.jsonl
 #（也可以直接跑 `python3 -m tools.advisor.live_watch --win-dir ... --out ...` 调试）
 
+# 实验：MIAI 原生引擎（本地需要 build/miai/native/libmikiri_c.so +
+# build/miai/riichi-4p-2613.safetensors，权重不随仓库分发）。
+# 默认 onnx 与旧行为完全一致；shadow 仍显示 ONNX，只在 --jsonl 行里加 "miai" 对比块；
+# miai 用 MIAI 出建议，失败/不可用时自动回退 ONNX。
+python3 -m tools.advisor.live_guard --win-dir ... --out ... --jsonl ... \
+  --engine shadow            # 或 --engine miai；--miai-topk 48
+
 # Windows 端：悬浮窗看门狗（窗口消失/无响应会自动重启；双击关闭写 .closed 后退出）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/advisor/live_overlay_guard.ps1 \
   -Path 'C:\Users\Guoch\dsh_sessions\live_advice.json' ^

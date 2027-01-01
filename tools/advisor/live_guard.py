@@ -82,6 +82,10 @@ def main(argv=None) -> int:
     ap.add_argument("--live-interval", type=float, default=0.25)
     ap.add_argument("--frame-timeout", type=float, default=8.0)
     ap.add_argument("--frame-stale", type=float, default=15.0)
+    ap.add_argument("--engine", choices=("onnx", "miai", "shadow"), default="onnx",
+                    help="传给 live_watch 的建议引擎（默认 onnx，旧行为不变）")
+    ap.add_argument("--miai-topk", type=int, default=48,
+                    help="MIAI top-k（仅 --engine miai/shadow 时传给 live_watch）")
     a = ap.parse_args(argv)
 
     win_dir = Path(a.win_dir)
@@ -129,6 +133,10 @@ def main(argv=None) -> int:
         ]
         if a.jsonl:
             cmd += ["--jsonl", a.jsonl]
+        if a.engine != "onnx":
+            cmd += ["--engine", a.engine]
+            if a.miai_topk != 48:
+                cmd += ["--miai-topk", str(a.miai_topk)]
         restarts += 1
         log(f"launch #{restarts}: {' '.join(cmd)}")
         return subprocess.Popen(cmd, cwd=str(ROOT), stdout=child_log,
