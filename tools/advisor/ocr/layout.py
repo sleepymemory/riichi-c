@@ -227,6 +227,19 @@ def self_meld_groups(img, slots):
     return [sorted(g, key=lambda b: b[0]) for g in groups]
 
 
+def _top_band_runs(orange, min_w=55):
+    """牌顶橙条槽的 x 区间：合并 <20px 的缝，再按宽度/位置过滤。"""
+    y0, y1 = HAND_TOP_BAND
+    raw = _runs(orange[y0:y1, :].max(axis=0), min_w=20)
+    merged = []
+    for (a, b) in raw:
+        if merged and a - merged[-1][1] < 20 and b - merged[-1][0] <= 140:
+            merged[-1] = (merged[-1][0], b)
+        else:
+            merged.append((a, b))
+    return [x for x in merged if x[1] - x[0] >= min_w and 280 <= x[0] <= 2160]
+
+
 def hand_slots(img):
     """返回 [(box, raised)]，按 x 从左到右；box 为牌面（不含顶边橙条）。
 
@@ -268,14 +281,52 @@ def hand_slots(img):
             # 橙条槽（即使只有 2~3 个高亮槽）用来挑出手牌簇
             r0, g0, b0 = arr[..., 0].astype(np.int16), arr[..., 1].astype(np.int16), arr[..., 2].astype(np.int16)
             orange = (r0 > 175) & (g0 > 95) & (g0 < 210) & (b0 < 100)
-            oc = []
-            for (xa, xb) in _runs(orange[HAND_TOP_BAND[0]:HAND_TOP_BAND[1], :].max(axis=0), min_w=20):
-                if xb - xa >= 55 and 280 <= xa <= 2160:
-                    oc.append((xa + xb) / 2)
+            runs = _top_band_runs(orange, 55)
+            oc = [(xa + xb) / 2 for (xa, xb) in runs]
             def score(c):
                 ov = sum(1 for cx in oc if c[0][0] - 20 <= cx <= c[-1][2] + 20)
                 return (ov, len(c))
             cluster = max(clusters, key=score)
+            # 悬停/选中的牌会上浮：它与邻牌的牌面粘成一个连通域时 faces 会缺牌，
+            # 同排手牌甚至被拆成两簇，余下几张跑进副露区被误判成吃碰。牌顶橙条槽
+            # 不受影响，优先按橙条槽重建整排手牌，缺牌面框的槽用橙条合成。
+            # 悬停牌上浮时会盖住邻牌、自己也可能只露出一截（实测 79px），
+            # 所以这里只要求比副露的小橙背（约 45px）宽即可。
+            hand_runs = [x for x in runs if x[1] - x[0] >= 60]
+            if hand_runs:
+                groups, cur_r = [], [hand_runs[0]]
+                for xr in hand_runs[1:]:
+                    if xr[0] - cur_r[-1][1] <= 140:
+                        cur_r.append(xr)
+                    else:
+                        groups.append(cur_r)
+                        cur_r = [xr]
+                groups.append(cur_r)
+                def x_ov(f, xr):
+                    return min(f[2], xr[1]) - max(f[0], xr[0])
+                def group_score(gr):
+                    hits = sum(1 for f in faces if any(x_ov(f, xr) > 0 for xr in gr))
+                    return (hits, len(gr))
+                grp = max(groups, key=group_score)
+                slots = []
+                for xr in grp:
+                    best = None
+                    for f in faces:
+                        ov = x_ov(f, xr)
+                        if ov > 0.5 * min(f[2] - f[0], xr[1] - xr[0]):
+                            if best is None or ov > best[0]:
+                                best = (ov, f)
+                    if best is not None:
+                        slots.append(best[1])
+                    else:
+                        cols = orange[HAND_TOP_BAND[0]:HAND_TOP_BAND[1], xr[0]:xr[1]]
+                        ys = np.nonzero(cols.any(axis=1))[0]
+                        top = int(HAND_TOP_BAND[0] + (ys.min() if len(ys) else 40))
+                        slots.append((xr[0], top + 8, xr[1], top + 8 + HAND_FACE_H))
+                if slots:
+                    tops = sorted(f[1] for f in slots)
+                    med = tops[len(tops) // 2]
+                    return [(f, f[1] < med - 30) for f in slots]
             tops = sorted(f[1] for f in cluster)
             med = tops[len(tops) // 2]
             return [(f, f[1] < med - 30) for f in cluster]
@@ -284,17 +335,8 @@ def hand_slots(img):
     g = arr[..., 1].astype(np.int16)
     b = arr[..., 2].astype(np.int16)
     orange = (r > 175) & (g > 95) & (g < 210) & (b < 100)
+    runs = _top_band_runs(orange, 55)
     y0, y1 = HAND_TOP_BAND
-    band = orange[y0:y1, :].max(axis=0)
-    raw = _runs(band, min_w=20)
-    # 牌顶橙条偶尔被高光/相邻牌切开，先合并 <20px 的缝，再按宽度过滤
-    merged = []
-    for (a, b) in raw:
-        if merged and a - merged[-1][1] < 20 and b - merged[-1][0] <= 140:
-            merged[-1] = (merged[-1][0], b)
-        else:
-            merged.append((a, b))
-    runs = [x for x in merged if x[1] - x[0] >= 55 and 280 <= x[0] <= 2160]
     out = []
     for (xa, xb) in runs:
         cols = orange[y0:y1, xa:xb]

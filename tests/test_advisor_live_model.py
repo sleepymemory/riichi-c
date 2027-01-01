@@ -216,7 +216,8 @@ class TestLiveModel(unittest.TestCase):
             if prev_ev is not None:
                 ok = lm.sync(sim.state())
                 if ok and prev_ev.get("type") == "reach" and ev.get("actor") == me:
-                    # OCR 在立直成立后才知道 riichi；宣言牌决策由 live_watch 暂停模型。
+                    # OCR 在立直成立后才知道 riichi；reach 事件本身晚于宣言牌决策，
+                    # 这里只跳过这一事件，立直后的摸切仍继续校验 mask。
                     pass
                 elif ev.get("actor") == me and ev.get("type") in (
                         "dahai", "chi", "pon", "daiminkan", "ankan", "kakan", "reach"):
@@ -256,6 +257,71 @@ class TestLiveModel(unittest.TestCase):
             lm.sync(sim.state())
             sim.update(ev)
         self.fail("no self reach in test game")
+
+    def test_opponent_reach_waits_for_declaration_discard(self):
+        """Tracker 先看到立直标记、宣言牌一两帧后才入河时，reach 必须插在宣言牌前。"""
+        from tools.advisor.live_model import LiveModel
+
+        me = 3
+        path = (Path(__file__).resolve().parents[1] / "tools" / "advisor" / "data"
+                / "paipu" / "261219-d40cb240-517b-4b36-b10d-694fd5c2a91f.json")
+        doc = paipu.load(str(path), me)
+        lm = LiveModel()
+        sim = TrackerLike(me)
+        for i, ev in enumerate(doc.mjai):
+            if ev.get("type") == "reach" and ev.get("actor") != me:
+                sim.riichi[ev["actor"]] = True
+                lm.sync(sim.state())
+                self.assertFalse(any(e.get("type") == "reach" for e in lm.events))
+                decl = doc.mjai[i + 1]
+                self.assertEqual(decl.get("type"), "dahai")
+                self.assertEqual(decl.get("actor"), ev["actor"])
+                sim.update(decl)
+                self.assertTrue(lm.sync(sim.state()), lm.error)
+                kinds = [e.get("type") for e in lm.events]
+                r = kinds.index("reach")
+                self.assertEqual(kinds[r + 1], "dahai")
+                self.assertEqual(lm.events[r + 1].get("pai"), decl["pai"])
+                self.assertEqual(kinds[r + 2], "reach_accepted")
+                return
+            sim.update(ev)
+            lm.sync(sim.state())
+        self.fail("no opponent reach in test game")
+
+    def test_delayed_opponent_discard_keeps_self_draw_turn(self):
+        """自家摸牌已入事件流、对手上一张弃牌后一帧才提交时，不能破坏顺序。"""
+        import numpy as np
+        from tools.advisor.live_model import LiveModel
+
+        me = 2
+        path = (Path(__file__).resolve().parents[1] / "tools" / "advisor" / "data"
+                / "paipu" / "261219-d40cb240-517b-4b36-b10d-694fd5c2a91f.json")
+        doc = paipu.load(str(path), me)
+        lm = LiveModel()
+        sim = TrackerLike(me)
+        delayed = None
+        for i, ev in enumerate(doc.mjai):
+            if ev.get("type") == "dahai" and ev.get("actor") != me:
+                nxt = doc.mjai[i + 1] if i + 1 < len(doc.mjai) else None
+                if nxt and nxt.get("type") == "tsumo" and nxt.get("actor") == me:
+                    delayed = ev
+                    continue
+            sim.update(ev)
+            self.assertTrue(lm.sync(sim.state()), lm.error)
+            if delayed is not None:
+                # 此时自家已摸牌（14 张），模型应该允许自家弃牌。
+                _, mask = lm.encode()
+                self.assertGreater(int(np.asarray(mask).sum()), 0)
+                sim.update(delayed)
+                self.assertTrue(lm.sync(sim.state()), lm.error)
+                _, mask = lm.encode()
+                self.assertGreater(int(np.asarray(mask).sum()), 0)
+                tail = [e.get("type") for e in lm.events[-3:]]
+                self.assertIn("dahai", tail)
+                self.assertEqual(lm.events[-1].get("type"), "tsumo")
+                self.assertEqual(lm.events[-1].get("actor"), 0)
+                return
+        self.fail("no delayed opponent discard case in test game")
 
 
 if __name__ == "__main__":

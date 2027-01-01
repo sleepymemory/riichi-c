@@ -134,6 +134,7 @@ class LiveModel:
         self.error: str | None = None
         self.warnings: list[str] = []
         self._riichi_done = [False] * 4
+        self._riichi_pending = {}
         self._no_draw = [False] * 4
 
     # --------------------------------------------------------------- lifecycle
@@ -145,6 +146,7 @@ class LiveModel:
         self.error = None
         self.warnings = []
         self._riichi_done = [False] * 4
+        self._riichi_pending = {}
         self._no_draw = [False] * 4
 
     def _emit(self, model: ModelState | None, events: list[dict[str, Any]],
@@ -315,6 +317,7 @@ class LiveModel:
             model = self._emit(model, events, {"type": "tsumo", "actor": 0, "pai": drawn})
         self.model, self.events = model, events
         self._riichi_done = [False] * 4
+        self._riichi_pending = {}
         self._no_draw = [False] * 4
         return True
 
@@ -678,8 +681,16 @@ class LiveModel:
             for i, tile in enumerate(new_r[len(old_r):], start=len(old_r)):
                 entries.append((i, order.get(p, p), p, tile))
         entries.sort()
+        # 不同玩家的牌河提交可能晚一两帧。若上一帧已经把自家摸牌加入
+        # 事件流（等自家弃牌），而这一帧才提交对手的弃牌，真实顺序应该是
+        # 对手动作在前、自家摸牌在后；否则模型会拿到「自家摸牌后对手又摸打」
+        # 的非法顺序，mask 全零。先暂存尾部自家 tsumo，等对手事件发完再补回。
+        deferred_tsumo = self._take_deferred_self_tsumo(events)
+        if deferred_tsumo is not None:
+            model = self._replay(events)
         for idx, _ord, p, tile in entries:
             if p == 0:
+                deferred_tsumo = None
                 # 用牌数判断是否还缺一张摸牌，而不是 last_cans.can_discard：
                 # 杠后的 Dora、对手动作等 announce 事件会把 last_cans 清零，
                 # 但自家仍持有刚摸的牌，下一步是直接弃牌而不是再摸一张。
@@ -706,10 +717,35 @@ class LiveModel:
                     model = self._emit(model, events,
                                        {"type": "tsumo", "actor": p, "pai": "?"})
                 self._no_draw[p] = False
-                model = self._emit(model, events,
-                                   {"type": "dahai", "actor": p, "pai": tile,
-                                    "tsumogiri": False})
+                try:
+                    model = self._emit(model, events,
+                                       {"type": "dahai", "actor": p, "pai": tile,
+                                        "tsumogiri": False})
+                except RuntimeError as exc:
+                    # 对手牌河偶尔被 OCR 提交成第 5 张同牌（标签误读）；模型
+                    # 无法见证这种牌，但也不能因此整局停掉建议。跳过这一次
+                    # 弃牌事件，从已成功的事件流重建模型后继续。
+                    if "attempt to witness the fifth" not in str(exc):
+                        raise
+                    model = self._replay(events)
+                    self.warnings.append(
+                        f"ignored duplicate river tile {tile} for {SIDES[p]}")
+        if deferred_tsumo is not None:
+            model = self._emit(model, events, deferred_tsumo)
         return model
+
+    @staticmethod
+    def _take_deferred_self_tsumo(events):
+        """若事件流末尾是尚未弃牌的自家摸牌，取出它并返回。"""
+        for i in range(len(events) - 1, -1, -1):
+            e = events[i]
+            if e.get("type") == "dora":
+                continue
+            if e.get("type") == "tsumo" and int(e.get("actor", -1)) == 0:
+                ev = events.pop(i)
+                return ev
+            return None
+        return None
 
     def _turn_order(self, st):
         idx = JIKAZE_IDX.get(st.get("jikaze"))
@@ -723,31 +759,45 @@ class LiveModel:
         for p in range(4):
             if not cur["riichi"][p] or self._riichi_done[p]:
                 continue
-            events = list(self.events)
-            idx = None
-            for i in range(len(events) - 1, -1, -1):
-                e = events[i]
-                if e.get("type") == "dahai" and int(e.get("actor", -1)) == p:
-                    idx = i
-                    break
-            if idx is None:
-                # 宣言牌还没出现；下一帧再试。
+            rivers = cur["rivers"][p]
+            decl_len = self._riichi_pending.get(p)
+            if decl_len is None:
+                # 宣言牌是否已经发成事件：若事件流最后一条就是该玩家的
+                # dahai，这张河牌就是宣言牌，立即插入 reach；否则（Tracker
+                # 先看到立直标记/扣分、牌河晚一两帧才提交）等下一张 p 的
+                # 牌河出现后再把 reach 插在它之前；不能先插在旧弃牌前，
+                # 否则下一帧宣言牌会变成顺序错乱的第二次摸打。
+                last = None
+                for e in reversed(self.events):
+                    if e.get("type") != "dora":
+                        last = e
+                        break
+                if (last is not None and last.get("type") == "dahai"
+                        and int(last.get("actor", -1)) == p):
+                    decl_len = len(rivers)
+                else:
+                    decl_len = len(rivers) + 1
+                self._riichi_pending[p] = decl_len
+            if len(rivers) < decl_len:
                 continue
-            # 宣言牌必须是最近一张牌河（如果已经被我们处理）；否则可能
-            # 是 Tracker 先看到了分数扣减、牌河晚两帧。
-            if cur["rivers"][p]:
-                last_r = cur["rivers"][p][-1]
-                # 找到最后一张属于 p 的 dahai；若它不是当前最后一张河牌，
-                # 仍按最近一次 p 的弃牌处理（绝大多数情况就是宣言牌）。
-                _ = last_r
-            reach = {"type": "reach", "actor": p}
-            accepted = {"type": "reach_accepted", "actor": p}
-            events.insert(idx, reach)
-            events.insert(idx + 2, accepted)
-            mm = self._replay(events)
-            self.model = mm
+            # 第 decl_len 张河牌对应 p 的第 decl_len 个 dahai 事件。
+            idx = None
+            seen = 0
+            for i, e in enumerate(self.events):
+                if e.get("type") == "dahai" and int(e.get("actor", -1)) == p:
+                    seen += 1
+                    if seen == decl_len:
+                        idx = i
+                        break
+            if idx is None:
+                continue
+            events = list(self.events)
+            events.insert(idx, {"type": "reach", "actor": p})
+            events.insert(idx + 2, {"type": "reach_accepted", "actor": p})
+            self.model = self._replay(events)
             self.events = events
             self._riichi_done[p] = True
+            self._riichi_pending.pop(p, None)
 
     def _replay(self, events):
         model = ModelState(self.me, self.version)

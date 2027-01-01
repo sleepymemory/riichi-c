@@ -224,10 +224,6 @@ def main(argv=None) -> int:
         if not res.get("table"):
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra="not a table frame")
-        elif (state.get("riichi") or [False] * 4)[0]:
-            # 自己已经立直：自动摸切/后续决策不再调度模型，悬浮窗只显示状态。
-            payload = make_payload("riichi", tr, frame, frame_ms, session, warnings=warnings,
-                                   extra="riichi declared; model paused")
         elif total not in (13, 14):
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra=f"hand+meld={total}, not 13/14")
@@ -280,9 +276,14 @@ def main(argv=None) -> int:
                     obs, mask = live_model.encode()
                     adv = suggest.suggest_obs(sess, obs, mask, top=1)
                     one = pick_one_action(adv)
-                    payload = make_payload(
-                        "advice", tr, frame, frame_ms, session,
-                        top=[one] if one else [], special=[], warnings=warnings)
+                    if one is None:
+                        payload = make_payload("waiting_turn", tr, frame, frame_ms, session,
+                                               warnings=warnings,
+                                               extra="no legal action yet (state stabilizing)")
+                    else:
+                        payload = make_payload(
+                            "advice", tr, frame, frame_ms, session,
+                            top=[one], special=[], warnings=warnings)
                 except Exception as exc:  # noqa: BLE001
                     payload = make_payload("error", tr, frame, frame_ms, session, warnings=warnings,
                                            extra=f"{type(exc).__name__}: {exc}")
