@@ -80,6 +80,16 @@ def _cands_onnx(adv_out, i, d):
     return cands, include
 
 
+def _miai_cands(ms: dict, include_discard: bool) -> dict[str, float]:
+    """MIAI shadow 候选：鸣牌窗口只看特殊动作（过/吃/碰/杠/和了）。
+
+    shadow 块里的 ``top`` 始终是引擎的弃牌分布；对吃碰杠/和了决策若把它混进来，
+    会把真正要比较的特殊动作压到很低的 rank，造成假性低命中。
+    """
+    return _cands_from_top_special(
+        ms.get("top") if include_discard else [], ms.get("special"))
+
+
 def _rank(cands: dict, accepted: set[str]):
     if not cands:
         return None, None
@@ -187,8 +197,8 @@ def analyze(paipu_path, me, replay_path, raw_dir=None, offset=None, max_gap=2.0,
                 "status": "no_miai", "fallback": ms.get("fallback"),
                 "frame": row["frame"], "gap": round(gap, 3)})
             continue
-        miai_cands = _cands_from_top_special(ms.get("top"), ms.get("special"))
         onnx_cands, include_discard = _cands_onnx(adv_out, i, d)
+        miai_cands = _miai_cands(ms, include_discard)
         res["n_matched"] += 1
         if not miai_cands and not onnx_cands:
             res["n_no_candidates"] += 1

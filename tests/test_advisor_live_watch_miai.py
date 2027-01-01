@@ -284,3 +284,14 @@ class TestMainEngineModes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCompareMiaiCands(unittest.TestCase):
+    def test_call_window_ignores_discard_top(self):
+        from tools.advisor import compare_miai_replay as cmr
+        ms = {"top": [["1m", 0.99], ["9s", 0.01]],
+              "special": [["碰", 0.4], ["过", 0.6]]}
+        call = cmr._miai_cands(ms, False)
+        self.assertEqual(call, {"碰": 0.4, "过": 0.6})
+        self.assertNotIn("1m", call)
+        self.assertIn("1m", cmr._miai_cands(ms, True))
