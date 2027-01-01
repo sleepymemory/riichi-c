@@ -123,7 +123,8 @@ class Tracker:
                 nm = new[i]
                 nt = [base(t) for t in (nm.get("tiles") or [])]
                 nk = nm.get("type") or ""
-                if ok == nk and ot == nt:
+                if (Counter(ot) == Counter(nt)
+                        and not (ok and nk and ok != nk)):
                     found = i
                     break
                 if (len(ot) == 3 and len(nt) == 4
@@ -134,6 +135,78 @@ class Tracker:
             if found is None:
                 return False
             unused.remove(found)
+        return True
+
+    @staticmethod
+    def _unmatched_new_melds(old, new):
+        """返回 old 中找不到对应的新副露；None 表示某条旧副露无法保留。
+
+        与 LiveModel._process_melds 的身份匹配保持一致：旧副露可按同类型+同
+        牌面多重集匹配（列表可重排），或由 3 张同牌升级成 4 张同牌（加杠）。
+        只用于判断「哪些副露是真正新增的」。
+        """
+        unused = list(range(len(new)))
+        for om in old:
+            ot = [base(t) for t in (om.get("tiles") or [])]
+            ok = om.get("type") or ""
+            found = None
+            for i in unused:
+                nm = new[i]
+                nt = [base(t) for t in (nm.get("tiles") or [])]
+                nk = nm.get("type") or ""
+                if (Counter(ot) == Counter(nt)
+                        and not (ok and nk and ok != nk)):
+                    found = i
+                    break
+                if (len(ot) == 3 and len(nt) == 4
+                        and len(set(ot)) == 1 and len(set(nt)) == 1
+                        and ot[0] == nt[0]):
+                    found = i
+                    break
+            if found is None:
+                return None
+            unused.remove(found)
+        return [new[i] for i in unused]
+
+    @classmethod
+    def _self_melds_verifiable(cls, st, old, new, raw_rivers=None):
+        """自家新副露能否确定被鸣的那张牌（只看可见牌河历史，不猜赤牌）。
+
+        LiveModel 处理自家新副露时不像对手那样容错：找不到被鸣牌会抛
+        ``cannot determine called tile for self ...`` 并整局重置。OCR 在鸣牌
+        动画里可能误检自家副露（旧日志 f03630 即如此），所以把副露提交和
+        手牌减张卡在确定性条件上：吃从左边、碰/明杠从其他家，被鸣牌必须
+        已经出现在对应牌河。首次卡牌尚未 settled 时，允许用本帧 raw 牌河
+        作为起手中局/初始副露的可见历史（此时 state 还没有牌河可比）；settled
+        之后只看已提交的 state（若对手牌河同帧才到，自家副露最多多等一帧）。
+        暗杠、加杠不消耗牌河弃牌，始终通过。
+        """
+        added = cls._unmatched_new_melds(old, new)
+        if added is None:
+            return False
+        rivers_all = st.get("rivers", [[], [], [], []])
+        for meld in added:
+            kind = meld.get("type") or ""
+            tiles = [base(t) for t in (meld.get("tiles") or [])]
+            if not tiles:
+                return False
+            if (kind == "ankan"
+                    or (kind == "" and len(tiles) == 4 and len(set(tiles)) == 1)):
+                continue
+            if kind == "chi":
+                targets = (3,)
+            elif (kind in ("pon", "kan", "daiminkan")
+                  or len(tiles) == 3
+                  or (len(tiles) == 4 and len(set(tiles)) == 1)):
+                targets = (1, 2, 3)
+            else:
+                return False
+            bases = set(tiles)
+            rivers = [rivers_all[t] for t in targets]
+            if raw_rivers is not None:
+                rivers += [raw_rivers.get(SIDES[t]) or [] for t in targets]
+            if not any(base(t) in bases for rv in rivers for t in rv):
+                return False
         return True
 
     @staticmethod
@@ -222,11 +295,16 @@ class Tracker:
             and hand_total == 13
             and self_river_seen)
         self_meld_grew = len(self_melds) > len(st["melds"][0])
+        # 首次卡牌尚未 settled 时，state 里没有牌河历史可验证起手副露，
+        # 用本帧 raw 牌河兜底；settled 之后只看已提交的牌河。
+        raw_meld_rivers = None if st.get("settled") else (r.get("rivers") or {})
         # 副露变化同样要连续两帧一致才提交；提交前不要先接受手牌减少，
         # 否则模型会在「手牌已经变、副露还没进 state」的一帧报手牌不一致。
         self_meld_will_commit = (
             self_melds != st["melds"][0]
-            and self._meld_candidate.get("self") == self_melds)
+            and self._meld_candidate.get("self") == self_melds
+            and self._self_melds_verifiable(
+                st, st["melds"][0], self_melds, raw_meld_rivers))
         accept = hand_total in (13, 14)
         # 同一手牌总数下，只有存在牌河事件（摸切/吃碰后弃牌）或新增杠时
         # 才换手牌；仅凭两帧相同读数不能把 OCR 误读的牌面写进 state。
@@ -315,10 +393,15 @@ class Tracker:
         # 可能在副露动画里已降张但 state 因副露闪烁还没接受；若沿用 raw
         # 张数，会把自家弃牌先写进牌河，模型随即把旧手牌多出的一张当成
         # 再摸一次（第五张同牌）。
-        committed_self_melds = (self_melds
-                                if self_meld_will_commit and st["hand"]
-                                else st["melds"][0])
-        state_total = len(st["hand"]) + 3 * len(committed_self_melds)
+        # 自家副露即将提交时，牌河判断要用提交后的总张数；st["hand"] 可能
+        # 还是降张前的旧读数（例如 13），直接用「旧手牌 + 新副露」会算出
+        # 16 而把合法的被鸣弃牌/副露一起卡住。
+        state_total = (hand_total if self_meld_will_commit and st["hand"]
+                       else len(st["hand"]) + 3 * len(st["melds"][0]))
+        # 自家副露还没有通过验证时，不要抢先提交自家牌河：raw 手牌可能已经
+        # 随副露降张，而 state 里手牌仍是旧的，先写牌河会让模型看到不一致。
+        self_meld_pending = (self_melds != st["melds"][0]
+                             and not self_meld_will_commit)
         self_river_accepted = False
         call_cand = (st.get("last_discard"), st.get("last_discard_seat"))
         for k, side in enumerate(SIDES):
@@ -343,7 +426,8 @@ class Tracker:
                                 # 自家牌河必须等到手牌降到 13 再和手牌
                                 # 一起提交；否则 LiveModel 会先弃牌、再把
                                 # 尚未消失的手牌当新摸牌。
-                                if k != 0 or state_total == 13:
+                                if k != 0 or (state_total == 13
+                                              and not self_meld_pending):
                                     self._river_slot_map[side].update(new_slots)
                                     tail = [new_slots[i] for i in sorted(new_slots)]
                                     # st["rivers"] 是完整弃牌历史（含被鸣走的牌），
@@ -370,7 +454,8 @@ class Tracker:
                         if self._river_candidate.get(side) == new:
                             # 自家牌河必须等到手牌降到 13 再和手牌一起提交；
                             # 否则 LiveModel 会先弃牌、再把尚未消失的手牌当新摸牌。
-                            if k != 0 or state_total == 13:
+                            if k != 0 or (state_total == 13
+                                          and not self_meld_pending):
                                 st["rivers"][k] = cur + tail
                                 self._river_candidate.pop(side, None)
                                 grew = True
@@ -404,7 +489,9 @@ class Tracker:
                 # 先不提交，等手牌降到合法张数再一起接受。
                 if (self._meld_candidate.get(side) == melds
                         and self._melds_compatible(cur_melds, melds)
-                        and (k != 0 or len(st["hand"]) + 3 * len(melds) in (13, 14))):
+                        and (k != 0 or len(st["hand"]) + 3 * len(melds) in (13, 14))
+                        and (k != 0 or self._self_melds_verifiable(
+                            st, cur_melds, melds, raw_meld_rivers))):
                     st["melds"][k] = melds
                     self._meld_candidate.pop(side, None)
                     ct, cs = call_cand

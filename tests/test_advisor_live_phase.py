@@ -12,12 +12,13 @@ from tools.advisor import live
 from tools.advisor.live import _river_tail
 
 
-def result(hand, melds=None, self_river=None, dora=None):
+def result(hand, melds=None, self_river=None, dora=None, left_river=None):
     return {
         "table": True,
         "hand": list(hand),
         "melds": {"self": list(melds or []), "right": [], "top": [], "left": []},
-        "rivers": {"self": list(self_river or []), "right": [], "top": [], "left": []},
+        "rivers": {"self": list(self_river or []), "right": [], "top": [],
+                   "left": list(left_river or [])},
         "dora_indicators": list(dora or []), "scores": None, "hand_confidence": 0.9,
         "round": {"bakaze": "E", "kyoku": 1, "honba": 0, "kyotaku": 0,
                   "wall_left": 70, "jikaze": "E"},
@@ -76,9 +77,10 @@ class TestLivePhase(unittest.TestCase):
         self.assertEqual(st["phase"], 0)
         self.assertEqual(len(st["hand"]), 13)
 
+        # 自家碰 E 必须能从左边牌河确定被鸣的 E。
         tr.rec.recognize = lambda _img: result(
             eleven, melds=[{"type": "pon", "tiles": ["E", "E", "E"]}],
-            self_river=["9s"])
+            self_river=["9s"], left_river=["E"])
         # 副露变化要连续两帧一致才提交（避免调用动画/高亮的一帧误检）。
         st = tr.update(None)
         st = tr.update(None)
@@ -87,7 +89,7 @@ class TestLivePhase(unittest.TestCase):
 
         tr.rec.recognize = lambda _img: result(
             eleven[:-1], melds=[{"type": "pon", "tiles": ["E", "E", "E"]}],
-            self_river=["9s", "1p"])
+            self_river=["9s", "1p"], left_river=["E"])
         st = tr.update(None)
         st = tr.update(None)
         self.assertEqual(st["phase"], 0, "出牌后应回到 phase=0")
@@ -182,22 +184,57 @@ class TestLivePhase(unittest.TestCase):
         thirteen = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
                     "1p", "2p", "3p", "4p"]
         meld = [{"type": "chi", "tiles": ["8m", "7m", "6m"]}]
-        tr.rec.recognize = lambda _img: result(thirteen)
+        tr.rec.recognize = lambda _img: result(thirteen, left_river=["6m"])
         st = tr.update(None)
         self.assertEqual(len(st["hand"]), 13)
         # 手牌仍 13 张却出现副露（合计 16）时，不能把副露写进状态。
-        tr.rec.recognize = lambda _img: result(thirteen, melds=meld)
+        tr.rec.recognize = lambda _img: result(thirteen, melds=meld,
+                                                left_river=["6m"])
         tr.update(None)
         st = tr.update(None)
         self.assertEqual(st["melds"][0], [])
         self.assertEqual(len(st["hand"]), 13)
         # 手牌随鸣牌降到 10 张（10 + 3 = 13）后，手牌与副露一起接受。
         ten = ["1m", "2m", "3m", "4m", "5m", "9m", "1p", "2p", "3p", "4p"]
-        tr.rec.recognize = lambda _img: result(ten, melds=meld, self_river=["E"])
+        tr.rec.recognize = lambda _img: result(
+            ten, melds=meld, self_river=["E"], left_river=["6m"])
         tr.update(None)
         st = tr.update(None)
         self.assertEqual(len(st["hand"]), 10)
         self.assertEqual([m["type"] for m in st["melds"][0]], ["chi"])
+
+    def test_unverifiable_self_meld_waits_for_called_tile(self):
+        """OCR 误检自家吃/碰（旧日志 f03630）时等待，不把无法定位的副露交给模型。"""
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        thirteen = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                    "1p", "2p", "3p", "4p"]
+        eleven = ["1m", "2m", "3m", "4m", "5m", "6m", "8m", "9m",
+                  "1p", "2p", "3p"]
+        ten = ["1m", "2m", "3m", "4m", "5m", "6m", "8m", "1p", "2p", "3p"]
+        meld = [{"type": "chi", "tiles": ["5pr", "6p", "7p"]}]
+        tr.rec.recognize = lambda _img: result(thirteen)
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][3], [])
+        # 没有左边牌河里的 7p：副露、手牌都保持原样，连续多帧也不提交；
+        # 此时自家牌河的读数也不能抢先提交（state 里手牌还是旧的 13 张）。
+        tr.rec.recognize = lambda _img: result(
+            ten, melds=meld, self_river=["9m"])
+        for _ in range(3):
+            st = tr.update(None)
+        self.assertEqual(st["melds"][0], [])
+        self.assertEqual(len(st["hand"]), 13)
+        self.assertEqual(st["rivers"][0], [])
+        # 被鸣的 7p 真正出现在左边牌河后，才和手牌、自家牌河一起提交。
+        tr.rec.recognize = lambda _img: result(
+            ten, melds=meld, left_river=["7p"], self_river=["9m"])
+        for _ in range(4):
+            st = tr.update(None)
+        self.assertEqual([m["type"] for m in st["melds"][0]], ["chi"])
+        self.assertEqual(len(st["hand"]), 10)
+        self.assertEqual(st["rivers"][0], ["9m"])
+        self.assertEqual(st["rivers"][3], ["7p"])
 
     def test_settled_only_after_initial_rivers_commit(self):
         with mock.patch("tools.advisor.live.Recognizer"):
@@ -261,20 +298,21 @@ class TestLivePhase(unittest.TestCase):
             tr = live.Tracker()
         hand = ["2m", "3m", "4m", "6m", "7m", "8m", "1p", "2p", "3p", "4p", "E"]
         meld = [{"type": "pon", "tiles": ["9m", "9m", "9m"], "confidence": 0.7}]
-        tr.rec.recognize = lambda _img: result(hand, melds=meld)
+        tr.rec.recognize = lambda _img: result(hand, melds=meld, left_river=["9m"])
         tr.update(None)
         st = tr.update(None)
         self.assertEqual(len(st["melds"][0]), 1)
         # 手牌 11 + 副露 3 = 14，先打一张回到 13。
         tr.rec.recognize = lambda _img: result(
-            hand[:-1], melds=meld, self_river=["E"])
+            hand[:-1], melds=meld, self_river=["E"], left_river=["9m"])
         tr.update(None)
         tr.update(None)
         # 摸牌时 OCR 的副露 confidence 每帧不同，但不应阻塞摸牌确认。
         for confidence in (0.72, 0.65):
             tr.rec.recognize = lambda _img, c=confidence: result(
                 hand, melds=[{"type": "pon", "tiles": ["9m", "9m", "9m"],
-                              "confidence": c}], self_river=["E"])
+                              "confidence": c}], self_river=["E"],
+                left_river=["9m"])
             st = tr.update(None)
         self.assertEqual(len(st["hand"]), 11)
         self.assertEqual(st["hand_drawn"], "E")
@@ -514,7 +552,8 @@ class TestLivePhase(unittest.TestCase):
             {"type": "pon", "tiles": ["E", "E", "E"]},
             {"type": "pon", "tiles": ["S", "S", "S"]},
         ]
-        r = result(hand, melds=melds, self_river=["N"])
+        r = result(hand, melds=melds, self_river=["N"],
+               left_river=["E", "S"])
         tr.rec.recognize = lambda _img: r
         tr.update(None)
         st = tr.update(None)
@@ -530,12 +569,13 @@ class TestLivePhase(unittest.TestCase):
         hand7 = hand[:-1]
         bad_melds = [melds[0], {"type": "pon", "tiles": ["W", "W", "W"]}]
         tr.rec.recognize = lambda _img: result(
-            hand7, melds=bad_melds, self_river=["N"])
+            hand7, melds=bad_melds, self_river=["N"], left_river=["E", "S"])
         st = tr.update(None)
         self.assertEqual(len(st["hand"]), 8)
         self.assertEqual(st["rivers"][0], [])
         # 副露读数恢复后，手牌减少与弃牌一起提交。
-        tr.rec.recognize = lambda _img: result(hand7, melds=melds, self_river=["N"])
+        tr.rec.recognize = lambda _img: result(
+            hand7, melds=melds, self_river=["N"], left_river=["E", "S"])
         st = tr.update(None)
         self.assertEqual(len(st["hand"]), 7)
         self.assertEqual(st["rivers"][0], ["N"])
