@@ -4,6 +4,7 @@
 引擎规格（`--agents` 逗号分隔）：
     m:<onnx 路径>[:v3|v4]   我们的 Mortal 格式 ONNX（默认 v4）
     r:<pth 路径>            riichippo 系 ActorCritic / CQL dueling 权重
+    x:<safetensors>[:bot]   MIAI / Mikiri 模型（bot 默认 B，可 A/B/C/H）
 
 每局座位 s 使用 specs[(gi + s) % len(specs)]，因此 4 局一循环，
 每个引擎会坐遍东南西北。这样可以对比“同质三拷贝”之外的混合牌桌强度。
@@ -31,8 +32,16 @@ from riichienv_ours import OurAgent, make_rh_action  # noqa: E402
 
 def parse_spec(s: str):
     kind, _, rest = s.partition(":")
-    if kind not in ("m", "r"):
+    if kind not in ("m", "r", "x"):
         raise ValueError(f"未知引擎规格: {s}")
+    if kind == "x":
+        parts = rest.rsplit(":", 1)
+        if len(parts) == 2 and parts[1] in ("A", "B", "C", "H"):
+            path, bot = parts[0], parts[1]
+        else:
+            path, bot = rest, "B"
+        return {"kind": kind, "path": path, "bot": bot,
+                "label": f"x:{os.path.basename(path)}:{bot}"}
     parts = rest.rsplit(":", 1)
     if kind == "m" and len(parts) == 2 and parts[1] in ("v3", "v4"):
         path, ver = parts[0], int(parts[1][1])
@@ -81,6 +90,16 @@ def main():
     torch.set_num_threads(1)
 
     specs = [parse_spec(s) for s in args.agents.split(",") if s]
+    rm = None
+    miai_lib = None
+    miai_models = {}
+    if any(sp["kind"] == "x" for sp in specs):
+        import riichienv_miai as rm  # noqa: E402
+        miai_lib = rm.load_library()
+        for sp in specs:
+            if sp["kind"] == "x" and sp["label"] not in miai_models:
+                miai_models[sp["label"]] = rm.load_model(miai_lib, sp["path"])
+                print(f"[load] {sp['label']} bot={sp.get('bot')}", flush=True)
     riichienv_src = os.environ.get(
         "RIICHIENV_SRC", os.path.join(os.path.expanduser("~"), "repo/RiichiEnv-PPO")
     )
@@ -103,6 +122,10 @@ def main():
     t0 = time.time()
 
     def get_agent(seat, sp):
+        if sp["kind"] == "x":
+            # A MIAI session is per-game: create a fresh one each game.
+            return rm.MiaiAgent(miai_lib, miai_models[sp["label"]], seat,
+                                sp.get("bot", rm.DEFAULT_BOT))
         key = (seat, sp["label"])
         ag = cache.get(key)
         if ag is None:
@@ -112,7 +135,8 @@ def main():
 
     for gi in range(args.games):
         seat_spec = {s: specs[(gi + s) % len(specs)] for s in range(4)}
-        seat_agent = {s: get_agent(s, sp) for s, sp in seat_spec.items() if sp["kind"] == "m"}
+        seat_agent = {s: get_agent(s, sp) for s, sp in seat_spec.items()
+                      if sp["kind"] in ("m", "x")}
         obs_map = env.reset()
         log_path = os.path.join(args.out, f"{gi:04d}.jsonl")
         fed = {s: 0 for s in seat_agent}
@@ -131,6 +155,20 @@ def main():
                     continue
                 ag = seat_agent.get(pid)
                 if ag is not None:
+                    if rm is not None and isinstance(ag, rm.MiaiAgent):
+                        pass_act = next(
+                            (a for a in la if str(a.action_type).endswith("PASS")), None)
+                        act, ev = ag.take_action(o, pass_act)
+                        if act is None:
+                            if pass_act is not None:
+                                act = pass_act
+                            else:
+                                if ag.n_unmatched <= 12:
+                                    print(f"[mi-ai fallback] seat={ag.seat} reply={ev} "
+                                          f"legal={[str(a.action_type) for a in la]}", flush=True)
+                                act = la[0]
+                        acts[pid] = act
+                        continue
                     idx, q, mask, _ = ag.decide(o)
                     ev = ag.to_event(idx, o)
                     act = make_rh_action(o, ev) if ev else None
@@ -176,15 +214,25 @@ def main():
                     f.write(json.dumps(e, ensure_ascii=False) + "\n")
         for s, sp in seat_spec.items():
             by_spec.setdefault(sp["label"], []).append((ranks[s], scores[s]))
+        for ag in seat_agent.values():
+            if rm is not None and isinstance(ag, rm.MiaiAgent):
+                if ag.n_unmatched:
+                    print(f"[mi-ai] seat={ag.seat} unmatched={ag.n_unmatched} "
+                          f"replies={ag.n_replies}", flush=True)
+                ag.close()
         # 每局打印一次：各座位引擎 + 名次
         print(f"[game {gi+1}/{args.games}] " + " ".join(
             f"seat{s}={seat_spec[s]['label']}#{ranks[s]}({scores[s]})" for s in range(4)
         ) + f" elapsed={time.time()-t0:.0f}s", flush=True)
 
     def agg(v):
-        return {"games": len(v),
-                "avg_rank": round(sum(r for r, _ in v) / len(v), 3),
-                "avg_score": round(sum(s for _, s in v) / len(v), 1)}
+        n = len(v)
+        dist = {str(r): sum(1 for rr, _ in v if rr == r) for r in (1, 2, 3, 4)}
+        return {"games": n,
+                "avg_rank": round(sum(r for r, _ in v) / n, 3),
+                "avg_score": round(sum(s for _, s in v) / n, 1),
+                "ranks": dist,
+                "rank_rate": {k: round(c / n, 4) for k, c in dist.items()}}
 
     summary = {"games": args.games, "seed": args.seed,
                "by_engine": {k: agg(v) for k, v in by_spec.items()}}

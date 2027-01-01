@@ -156,3 +156,25 @@ python3 scripts/agg_tour.py            # riichippo 表
 python3 scripts/agg_tour.py build/tour_cross   # 跨家族表
 python3 scripts/agg_vs500.py           # 教师竞技场 500 局
 ```
+
+## 8. MIAI（Mikiri v2613）：开源 RL 引擎（已接入，2027-01-01）
+
+- **项目**：Miai Riichi，作者 nanomena —— 四麻/三麻立直麻将 AI，从零自对弈 RL 训练。
+  推理引擎 [nanomena/mikiri](https://github.com/nanomena/mikiri)（v2613，C++，MIT），
+  模型权重 `riichi-4p-2613.safetensors`（另有 H/C 等 bot 权重），网页/桌面查看器
+  <https://riichi.miai.moe/>、[miai-riichi-viewer](https://github.com/nanomena/miai-riichi-viewer)。
+- **许可**：引擎 MIT；模型权重为 **Miai Model License 1.0** —— 允许使用、复制、研究、
+  修改、微调、蒸馏、商用；**分发权重或蒸馏/衍生权重**须：沿用本许可 1.0、附许可全文与版权、
+  署名 "Miai Mahjong by nanomena" 并附 https://riichi.miai.moe/、注明修改及是否用蒸馏。
+  私有使用无须公开，仅提供推理服务而不分发权重不算分发。普通对局/分析输出不是衍生模型。
+- **本机部署**（gitignored，`build/miai/`）：GitHub release 的 Linux 二进制需要
+  GLIBC ≥ 2.32，本机较旧 → 从源码编译得到 `build/miai/native/libmikiri_c.so`，
+  复制 release 的 `bindings/python`（`py_mikiri`）和模型，`tools/riichienv_miai.py`
+  用 ctypes 加载并逐事件 feed MJAI；模型/库路径可用 `MIAI_DIR` / `MIAI_LIB` / `MIAI_MODEL` 覆盖。
+- **接入牌桌**：`tools/rh_table.py` 新增引擎规格 `x:<safetensors 路径>[:bot]`（bot 默认 B，
+  可选 A/B/C/H）；每局新建 session（MIAI 会话按局状态），`sanitize_event()` 把非本人
+  手牌/摸牌掩成 `?`，鸣牌 `consumed` 不掩（Mikiri 要求公开的鸣牌牌可见）。
+- **结果**：1000 局（1 席 MIAI vs 3×学生 v4）MIAI 平均名次 **2.090** vs 学生 **2.637**，
+  吃 1 率 42.1% vs 19.3%，详见 `docs/EXPERIMENTS.md` E11。
+- **复现**：
+  `~/.venvs/riichienv/bin/python tools/rh_table.py --agents 'x:build/miai/riichi-4p-2613.safetensors:B,m:release/riichi_dagger_v4.onnx:v4,m:release/riichi_dagger_v4.onnx:v4,m:release/riichi_dagger_v4.onnx:v4' --games 1000 --out build/rh_miai`

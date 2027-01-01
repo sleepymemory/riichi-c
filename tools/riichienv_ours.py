@@ -290,8 +290,36 @@ class OurAgent:
         return None
 
 
+def _base_mjai(s: str) -> str:
+    return s[:-1] if s.endswith("r") else s
+
+
 def make_rh_action(obs_rh, ev: dict):
     act = obs_rh.select_action_from_mjai(json.dumps(ev, ensure_ascii=False))
+    if act is not None or not isinstance(ev, dict):
+        return act
+    # Mortal's 46-action encoding keeps only base tiles, so to_event guesses
+    # red fives from the rule flag.  When that guess differs from the real
+    # hand, exact mjai matching fails even though the call is legal; retry by
+    # base tile (ignoring red five identity).
+    ty = ev.get("type")
+    if ty not in ("chi", "pon", "daiminkan", "kakan"):
+        return act
+    from riichienv.convert import tid_to_mjai
+    legal = obs_rh.legal_actions()
+    want_pai = _base_mjai(str(ev.get("pai", "")))
+    want_cons = sorted(_base_mjai(str(t)) for t in (ev.get("consumed") or []))
+    for a in legal:
+        if not str(a.action_type).upper().endswith(ty.upper()):
+            continue
+        t = getattr(a, "tile", None)
+        if want_pai and (t is None or _base_mjai(tid_to_mjai(t)) != want_pai):
+            continue
+        if want_cons:
+            have = sorted(_base_mjai(tid_to_mjai(x)) for x in a.consume_tiles)
+            if have != want_cons:
+                continue
+        return a
     return act
 
 
