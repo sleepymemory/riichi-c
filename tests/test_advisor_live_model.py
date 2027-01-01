@@ -14,6 +14,10 @@ def base(tile):
     return {"5mr": "5m", "5pr": "5p", "5sr": "5s"}.get(tile, tile)
 
 
+ALL_TILES = ([f"{n}{s}" for n in range(1, 10) for s in "mps"]
+             + ["E", "S", "W", "N", "P", "F", "C"])
+
+
 def remove_tile(hand, tile):
     for i, t in enumerate(hand):
         if t == tile:
@@ -287,6 +291,62 @@ class TestLiveModel(unittest.TestCase):
             sim.update(ev)
             lm.sync(sim.state())
         self.fail("no opponent reach in test game")
+
+    def test_self_ocr_swap_with_own_draw_and_discard_recovers(self):
+        """OCR 单张误读（3s→5p）+ 正常摸 C/弃牌同时发生时，模型应自愈对齐。"""
+        from tools.advisor.live_model import LiveModel, _ps_counts
+
+        me = 2
+        path = (Path(__file__).resolve().parents[1] / "tools" / "advisor" / "data"
+                / "paipu" / "261219-d40cb240-517b-4b36-b10d-694fd5c2a91f.json")
+        doc = paipu.load(str(path), me)
+        lm = LiveModel()
+        sim = TrackerLike(me)
+        for i, ev in enumerate(doc.mjai):
+            if (ev.get("type") == "tsumo" and ev.get("actor") == me
+                    and len(sim.hands[me]) == 13
+                    and i + 1 < len(doc.mjai)):
+                nxt = doc.mjai[i + 1]
+                if nxt.get("type") != "dahai" or nxt.get("actor") != me:
+                    sim.update(ev)
+                    self.assertTrue(lm.sync(sim.state()), lm.error)
+                    continue
+                # 同步到摸牌前；随后把「摸牌+弃牌」一起喂给模型，模拟 Tracker
+                # 在单帧里直接看到 13 张新手牌和一张新弃牌。
+                self.assertTrue(lm.ready or lm.sync(sim.state()), lm.error)
+                sim.update(ev)
+                sim.update(nxt)
+                visible = Counter()
+                for h in sim.hands:
+                    visible.update(base(t) for t in h)
+                for r in sim.rivers:
+                    visible.update(base(t) for t in r)
+                for ms in sim.melds:
+                    for m in ms:
+                        visible.update(base(t) for t in m["tiles"])
+                visible.update(base(t) for t in sim.dora)
+                discard = nxt["pai"]
+                c = next(t for t in sim.hands[me] if base(t) != base(discard))
+                y = next(t for t in ALL_TILES
+                         if base(t) != base(c) and visible[base(t)] < 4)
+                ocr_hand = list(sim.hands[me])
+                remove_tile(ocr_hand, c)
+                ocr_hand.append(y)
+                st = sim.state()
+                st["hand"] = ocr_hand
+                self.assertTrue(lm.sync(st), lm.error)
+                self.assertEqual(lm.error, None)
+                self.assertTrue(lm.ready)
+                self.assertTrue(
+                    any("corrected self OCR tile" in w for w in lm.warnings),
+                    lm.warnings,
+                )
+                self.assertEqual(_ps_counts(lm.model.ps),
+                                 Counter(base(t) for t in ocr_hand))
+                return
+            sim.update(ev)
+            self.assertTrue(lm.sync(sim.state()), lm.error)
+        self.fail("no self tsumo+dahai in test game")
 
     def test_delayed_opponent_discard_keeps_self_draw_turn(self):
         """自家摸牌已入事件流、对手上一张弃牌后一帧才提交时，不能破坏顺序。"""

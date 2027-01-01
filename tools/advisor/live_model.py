@@ -651,6 +651,60 @@ class LiveModel:
             return model
         raise LiveModelError(f"unsupported meld {kind} {tiles}")
 
+    def _replace_self_draw(self, events, missing: str, replacement: str) -> bool:
+        """把最近一次自家摸到 missing 的记录改成 replacement（OCR 单张误读自愈）。"""
+        for e in reversed(events):
+            if (e.get("type") == "tsumo" and int(e.get("actor", -1)) == 0
+                    and base(str(e.get("pai"))) == missing):
+                e["pai"] = replacement
+                return True
+        for e in events:
+            if e.get("type") == "start_kyoku":
+                row = (e.get("tehais") or [[]])[0]
+                for i, t in enumerate(row):
+                    if base(str(t)) == missing:
+                        row[i] = replacement
+                        return True
+                return False
+        return False
+
+    def _repair_self_need(self, events, model, before):
+        """OCR 单张牌面误读导致手牌多一张、缺一张时的自愈。
+
+        before 为弃牌前应有的手牌（当前手牌 + 本帧新弃牌）。若它比模型手牌
+        多出 1~2 张且正好缺 1 张（例如把 3s 读成 5p，同时多了一张摸牌 C），
+        就找到历史里最近一次「摸到缺牌」的记录改成多出的某张并重放；这样
+        模型手牌会与 OCR 对齐，而不是因换牌抛错重置整局。返回 (model, need)
+        或 None（无法唯一修复就返回 None，由调用方报错）。
+        """
+        before_counts = Counter(base(t) for t in before)
+        have = _ps_counts(model.ps)
+        pos_c = before_counts - have
+        neg_c = have - before_counts
+        if sum(neg_c.values()) != 1 or len(neg_c) != 1:
+            return None
+        if not (1 <= sum(pos_c.values()) <= 2):
+            return None
+        if any(v != 1 for v in pos_c.values()):
+            return None
+        pos = sorted(pos_c)
+        missing = next(iter(neg_c))
+        for extra in pos:
+            replacement = next((t for t in before if base(t) == extra), extra)
+            cand = [dict(e) for e in events]
+            if not self._replace_self_draw(cand, missing, replacement):
+                continue
+            try:
+                m = self._replay(cand)
+            except Exception:  # noqa: BLE001
+                continue
+            new_need = before_counts - _ps_counts(m.ps)
+            if all(v >= 0 for v in new_need.values()) and sum(new_need.values()) <= 1:
+                events[:] = cand
+                self.warnings.append(f"corrected self OCR tile {missing}->{extra}")
+                return m, new_need
+        return None
+
     def _self_draw_delta(self, cur, model) -> tuple[Counter, list[str]]:
         hand = list(cur["hand"])
         need = (Counter(base(t) for t in hand) - _ps_counts(model.ps))
@@ -658,10 +712,19 @@ class LiveModel:
 
     def _sync_self_draw(self, st, cur, model, events, allow_discard: bool):
         need, hand = self._self_draw_delta(cur, model)
+        have = _ps_counts(model.ps)
+        want = Counter(base(t) for t in hand)
+        if have - want:
+            fixed = self._repair_self_need(events, model, hand)
+            if fixed is None:
+                raise LiveModelError(
+                    f"self hand delta: {dict(want - have)} "
+                    f"(missing {dict(have - want)})")
+            model, need = fixed
         n = sum(need.values())
         if n == 0:
             return model
-        if any(v < 0 for v in need.values()) or n != 1:
+        if n != 1:
             raise LiveModelError(f"self hand delta: {dict(need)}")
         # 手牌比模型多一张，说明这期间有一次自家摸牌（普通/岭上）。
         xb = next(k for k, v in need.items() if v)
@@ -696,17 +759,24 @@ class LiveModel:
                 # 但自家仍持有刚摸的牌，下一步是直接弃牌而不是再摸一张。
                 hand = list(cur["hand"])
                 before = hand + [tile]
-                need = (Counter(base(t) for t in before) - _ps_counts(model.ps))
+                have = _ps_counts(model.ps)
+                want = Counter(base(t) for t in before)
+                need = want - have
+                if have - want:
+                    fixed = self._repair_self_need(events, model, before)
+                    if fixed is None:
+                        raise LiveModelError(
+                            f"self river hand delta is {dict(need)} "
+                            f"(missing {dict(have - want)}) before {tile}")
+                    model, need = fixed
                 n = sum(need.values())
-                if n == 1 and all(v >= 0 for v in need.values()):
+                if n == 1:
                     xb = next(k for k, v in need.items() if v)
                     red_delta = _red_count(before) - self._ps_red_count(model)
                     x = self._draw_actual(xb, before, red_delta)
                     model = self._emit(model, events,
                                        {"type": "tsumo", "actor": 0, "pai": x})
-                elif n != 0 or any(v < 0 for v in need.values()):
-                    # 正负相加可能恰好为 0（例如模型手牌 5p，OCR 读成 5m），
-                    # 只判断 n 会静默接受一次换牌；必须把任何缺失都当成错误。
+                elif n != 0:
                     raise LiveModelError(f"self river hand delta is {dict(need)} before {tile}")
                 ts = (model.ps.last_self_tsumo == tile)
                 model = self._emit(model, events,
