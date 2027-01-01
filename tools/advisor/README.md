@@ -197,6 +197,14 @@ PYTHONPATH=. python3 -m tools.advisor.mask_experiment \
 只读录制帧，不注入客户端、不点击、不联网；建议由我们的 `riichi_dagger_v4` 给出。
 
 ```bash
+# 一键：确保录制（新 session 目录）+ rec_watch + live_guard + Windows 悬浮窗都就绪
+# 幂等：健康则不动；不完整/过期则停旧起新；--force 总是换新 session 重启
+python3 -m tools.advisor.session_start            # 启动 / 检查
+python3 -m tools.advisor.session_start --status   # 只读状态
+python3 -m tools.advisor.session_start --stop     # 全停
+# Windows 桌面 `C:\Users\Guoch\Desktop\雀魂一键启动.bat` 调用的就是上面的启动命令；
+# 用户启动雀魂后双击它即可（脚本会先确认 Jantama_MahjongSoul.exe 在运行）。
+
 # 后台看门狗：监督 live_watch，心跳/子进程失效会自动杀并重启
 python3 -m tools.advisor.live_guard \
   --win-dir /mnt/c/Users/Guoch/dsh_sessions/ms-YYYY-MM-DD-HHMM \
