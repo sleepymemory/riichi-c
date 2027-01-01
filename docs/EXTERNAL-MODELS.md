@@ -176,5 +176,8 @@ python3 scripts/agg_vs500.py           # 教师竞技场 500 局
   手牌/摸牌掩成 `?`，鸣牌 `consumed` 不掩（Mikiri 要求公开的鸣牌牌可见）。
 - **结果**：1000 局（1 席 MIAI vs 3×学生 v4）MIAI 平均名次 **2.090** vs 学生 **2.637**，
   吃 1 率 42.1% vs 19.3%，详见 `docs/EXPERIMENTS.md` E11。
+- **对当前 Mortal 教师**：500 局（1 席 MIAI vs 3× `m20240308_best_min`）MIAI 平均名次 **2.366**
+  vs Mortal **2.545**（平均点数 26,787 vs 24,405，吃 1 率 31.6% vs 22.8%，SE(MIAI)=0.051），
+  MIAI 仍更强；详见 `docs/EXPERIMENTS.md` E11.1。
 - **复现**：
   `~/.venvs/riichienv/bin/python tools/rh_table.py --agents 'x:build/miai/riichi-4p-2613.safetensors:B,m:release/riichi_dagger_v4.onnx:v4,m:release/riichi_dagger_v4.onnx:v4,m:release/riichi_dagger_v4.onnx:v4' --games 1000 --out build/rh_miai`
