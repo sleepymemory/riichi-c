@@ -36,7 +36,8 @@ from tools.advisor import suggest
 from tools.advisor.live import Tracker
 from tools.advisor.live_model import LiveModel
 from tools.advisor.ocr import layout as L
-from tools.advisor.live_watch import miai_log_block, make_payload, pick_one_action
+from tools.advisor.live_watch import (NONTABLE_RESET_FRAMES, miai_log_block,
+                                      make_payload, pick_one_action)
 from tools.advisor.miai_engine import MiaiEngine
 
 
@@ -106,6 +107,7 @@ def main(argv=None) -> int:
 
     tr = Tracker()
     live_model = LiveModel()
+    nontable_run = 0
     sess = suggest.load_session()
     miai = MiaiEngine(seat=0, top_k=a.miai_topk) if a.engine != "onnx" else None
     started = time.perf_counter()
@@ -146,9 +148,18 @@ def main(argv=None) -> int:
         miai_adv_ms = None
         try:
             arr = np.asarray(L.norm_image(Image.open(frame_path).convert("RGB")))
-            st = tr.update(arr)
+            tr.update(arr)
             ocr_ms = (time.perf_counter() - t0) * 1000.0
             res = tr.last_result or {}
+            if not res.get("table"):
+                nontable_run += 1
+                if nontable_run == NONTABLE_RESET_FRAMES:
+                    # 与 live_watch 一致：结果画面/局间/录制断档后清空旧状态。
+                    tr = Tracker()
+                    live_model.reset()
+                    res = {}
+            else:
+                nontable_run = 0
             raw_hand = sorted(res.get("hand") or [])
             self_melds = (res.get("melds") or {}).get("self") or []
             total = len(raw_hand) + 3 * len(self_melds)
@@ -210,6 +221,10 @@ def main(argv=None) -> int:
                 payload = make_payload("waiting", tr, frame_path, frame_ms, session_name,
                                        warnings=warnings,
                                        extra="model out of sync; waiting for OCR recovery")
+            elif not live_model.ready:
+                payload = make_payload("waiting", tr, frame_path, frame_ms, session_name,
+                                       warnings=warnings,
+                                       extra="model not ready yet; waiting for start info")
             elif total == 13:
                 state_hand = state.get("hand") or []
                 state_melds = (state.get("melds") or [[]])[0]
