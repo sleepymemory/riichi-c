@@ -67,6 +67,26 @@ def heartbeat_age(path: Path, last_ts: float | None, now: float) -> tuple[float 
     return age, last_ts
 
 
+def watch_cmd(win_dir, out, heartbeat, *, jsonl: str = "",
+              engine: str = "onnx", miai_topk: int = 48,
+              frame_timeout: float = 8.0,
+              live_interval: float = 0.25) -> list[str]:
+    """构建 live_watch 的 argv（纯函数，便于离线测试参数透传）。"""
+    cmd = [
+        sys.executable, "-m", "tools.advisor.live_watch",
+        "--win-dir", str(win_dir), "--out", str(out),
+        "--heartbeat", str(heartbeat), "--frame-timeout", str(frame_timeout),
+        "--interval", str(live_interval),
+    ]
+    if jsonl:
+        cmd += ["--jsonl", jsonl]
+    if engine != "onnx":
+        cmd += ["--engine", engine]
+        if miai_topk != 48:
+            cmd += ["--miai-topk", str(miai_topk)]
+    return cmd
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--win-dir", required=True)
@@ -125,18 +145,10 @@ def main(argv=None) -> int:
             hb.unlink()
         except FileNotFoundError:
             pass
-        cmd = [
-            sys.executable, "-m", "tools.advisor.live_watch",
-            "--win-dir", str(win_dir), "--out", str(out),
-            "--heartbeat", str(hb), "--frame-timeout", str(a.frame_timeout),
-            "--interval", str(a.live_interval),
-        ]
-        if a.jsonl:
-            cmd += ["--jsonl", a.jsonl]
-        if a.engine != "onnx":
-            cmd += ["--engine", a.engine]
-            if a.miai_topk != 48:
-                cmd += ["--miai-topk", str(a.miai_topk)]
+        cmd = watch_cmd(
+            win_dir, out, hb, jsonl=a.jsonl, engine=a.engine,
+            miai_topk=a.miai_topk, frame_timeout=a.frame_timeout,
+            live_interval=a.live_interval)
         restarts += 1
         log(f"launch #{restarts}: {' '.join(cmd)}")
         return subprocess.Popen(cmd, cwd=str(ROOT), stdout=child_log,

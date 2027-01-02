@@ -273,6 +273,46 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/advisor/live_overl
 - 副露/杠识别仍依赖 OCR 分组，可能跳变；`LiveModel` 从空桌按 mjai 事件重建（中途接入时有副露/立直/杠会等下一局），识别不到目标牌或中途接入的局会停留在等待/错误状态，不退回旧 C 编码器。已启动的模型遇到单帧坏事件会回滚保留，不会因此整局失步。
 - `live_watch` 的日志在 `tools/advisor/data/live/live_watch.log`，建议历史可选写 `--jsonl`；看门狗日志在 `tools/advisor/data/live/live_guard.log` 和 `C:\Users\Guoch\dsh_sessions\live_overlay_guard.log`。
 
+### MIAI live shadow 操作清单（下次开局）
+
+目标：先用 `shadow` 在真实对局里并排跑 ONNX 与 MIAI，只记录不切换显示；确认可用率/一致率/延迟后再切 `miai`。以下命令在仓库根目录执行。
+
+```bash
+# 0) 前提：雀魂已启动（session_start 会检查 Jantama_MahjongSoul.exe）。
+#    本地需要 build/miai/native/libmikiri_c.so 与
+#    build/miai/riichi-4p-2613.safetensors（权重/动态库不随仓库分发）。
+# 1) 开局前（--force 总是停旧服务并新开 session）
+python3 -u -m tools.advisor.session_start --force --engine shadow
+
+# 2) 运行中（只读）：status/age/heartbeat/overlay
+python3 -m tools.advisor.session_start --status
+#    观察 /mnt/c/Users/Guoch/dsh_sessions/live_advice.json 的 status 与 warnings
+#    （shadow 下悬浮窗/该文件仍是 ONNX 建议；MIAI 对比只在 JSONL 行里）
+
+# 3) 汇总当天 JSONL（聚合统计，不输出原始决策/牌谱）
+PYTHONPATH=. python3 tools/advisor/shadow_report.py \
+  tools/advisor/data/live/advice-live-YYYYMMDD.jsonl \
+  --json tools/advisor/data/live/shadow-report-YYYYMMDD.json
+#    多个文件可直接并列；旧 onnx 日志（无 engine/miai/timing）也能跑
+
+# 4) 达标后切 MIAI（健康运行中的服务不带头 --force 不会切引擎）
+python3 -u -m tools.advisor.session_start --force --engine miai
+
+# 5) 回滚 ONNX
+python3 -u -m tools.advisor.session_start --force --engine onnx
+```
+
+- 参数链路：`session_start --engine shadow|miai` 会把 `--engine` 追加到 `live_guard` 命令尾，`live_guard` 再原样传给 `live_watch`；`--miai-topk` 目前只在直接跑 `live_guard` 时可用（`session_start` 不暴露，默认 48）。健康运行中若只带 `--engine` 不带 `--force`，脚本会提示用 `--force` 重启，不会改引擎。
+- shadow 模式不改变悬浮窗/`live_advice.json` 的显示（仍是 ONNX 建议）；只有 `--jsonl` 的决策行写入 `engine:"shadow"` 与 `miai` 对比块（`available/top1/onnx_top1/agree/top/special/sync_ms/advice_ms/fallback/used` 等），所有带 engine 的行也会写入 `timing`（无对应阶段时该键省略；旧 onnx 日志可能没有）。旧 onnx JSONL 没有这些字段，`shadow_report` 也能统计行数与 warnings。
+- 切换门槛：≥10 局且 `shadow_report` 的 `decisions.rows`（advice+call 行数）≥500 后再切 `--engine miai`。同时看 `decisions.availability_rate`、`agree_rate`、`fallback.reasons`、`errors`、`latency.stats`（尤其 `miai_sync_ms`、`miai_adv_ms`、`total_ms` 的 p95/max）。JSONL 不记录局边界，`shadow_report` 只统计决策行、不统计局数；局数按自己对局记录/录制 session 目录核对。这些是操作门槛，不是自动放行判定。
+- 线上 top-k vs 实际：`shadow_report` 的 `actual` 段只在 JSONL 行带 `actual/actual_action/truth` 或 `paipu` 对象（含动作）时计算；当前 `live_watch` JSONL 不写牌谱/实际动作，所以该段为 `skipped`。要评估 top1/3/5 命中，用 `compare_miai_live.py --live-jsonl ... --paipu ... --me ...`（需要官方牌谱 JSON 与自家座位）。shadow 决策行只保存 ONNX top1（`onnx_top1`）；ONNX top3/5 需行内额外有 `onnx_top`/`onnx_special` 才会计算。
+- 延迟字段以 `live_watch.py` 为准：`timing` 含 `ocr_ms/lm_ms/miai_sync_ms/onnx_ms/miai_adv_ms/total_ms`（`total_ms` 到 `live_advice.json` 写完为止），`shadow_report` 另派生 `non_ocr_ms=total_ms-ocr_ms`。没有单独的 `feed_ms`：喂入量是 `miai.fed/events` 事件计数。旧行缺 `timing` 时，汇总会回退到 `miai.sync_ms/advice_ms`。
+- JSONL 字段局限：非决策行（waiting/error 等）只写 `ts/status/session/frame/frame_ms/extra`，再加 `engine/miai/timing`，**不写 `warnings`**；因此 `shadow_report` 的 `errors.warning_rows/warnings_total` 只覆盖 advice/call 行，`error` 行另按 `status` 计数（`status_error_rows`）。引擎初始化失败时 `miai={"available":false,"fallback":"init_failed"}`，`shadow_report` 会把它计入 `fallback.init_failed_rows`。
+- 数据纪律：`tools/advisor/data/` 是内部数据，不提交、不外传、不整行打印；`shadow_report` 只输出聚合值，fallback 只保留冒号前的分类（异常详情原文不落盘/不打印），测试只用合成 JSONL。
+- 9222 小号 Edge：只在需要抓牌谱时按需启动，抓完（成功/失败/取消）立即关闭该 profile 的全部 Edge 进程，不常驻；主号 account id 19421607 严禁使用；不手动登录，不读/写/打印任何账号凭据；启动参数与账号校验按 `majsoul-session` 技能/仓库 `win_cdp*` 约定。live/录制其他约束（每次启动雀魂的三件套、换 session 时避免双看门狗等）不变。
+- 模型与上线限制：MIAI 权重按 Miai Model License 1.0 使用，仅本地实验评估。按 m21339，线上最终模型必须做人类风格特调，不能直接上线 MIAI 原版或蒸馏原版；live `shadow`/`miai` 不改变这一点。
+- 新增离线测试：`PYTHONPATH=. python3 -m unittest tests.test_advisor_shadow_report tests.test_advisor_session_start tests.test_advisor_live_guard -v`（不启动服务、不读真实数据）。
+
 ## 自检
 
 ```bash
