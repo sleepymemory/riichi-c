@@ -154,12 +154,11 @@ class Recognizer:
                 for f in L._faces_in(img, L.RIVER_REGION[side], min_area=1200, min_side=20,
                                      strict=True):
                     b = tuple(int(v) for v in f[:4])
-                    if side in ("left", "right"):
-                        if b[2] - b[0] < 45 or (b[2] - b[0]) <= (b[3] - b[1]):
-                            continue
-                    else:
-                        if b[3] - b[1] < 45:
-                            continue
+                    # 立直宣言牌会相对该家牌河再转 90°（左/右家牌河平时横躺 w>h，
+                    # 宣言牌竖起来后 w<=h）。不能按固定朝向过滤，否则宣言牌会被
+                    # 丢掉，吃/碰立直宣言牌的机会就不会提示（2027-01-02 22:29）。
+                    if min(b[2] - b[0], b[3] - b[1]) < 40:
+                        continue
                     faces.append(b)
             used = set()
             crops = []

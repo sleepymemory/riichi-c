@@ -42,6 +42,30 @@ class TestRiverPhantomSlot(unittest.TestCase):
         self.assertEqual(len(seen), 10)      # 5 张 × 2 个旋转各分类一次
         self.assertAlmostEqual(conf["left"], 0.9)
 
+    def test_upright_riichi_declaration_tile_face_is_kept(self):
+        """立直宣言牌相对该家牌河再转 90°（左家 w<=h），不能按朝向过滤掉。"""
+        rec = R.Recognizer.__new__(R.Recognizer)
+        rec._tile_names = lambda crops: (
+            ["4m"] * len(crops), np.full((len(crops), 1), 0.9))
+        slot_items = [(i, (40, 5 + 55 * i, 90, 55 + 55 * i)) for i in range(4)]
+        faces = [
+            (40, 5, 90, 50, 1000.0),
+            (40, 60, 90, 105, 1000.0),
+            (40, 115, 90, 160, 1000.0),
+            (40, 165, 121, 250, 1000.0),   # 宣言牌面：81×85，w <= h
+        ]
+        img = np.zeros((260, 140, 3), dtype=np.uint8)
+
+        def river_slots(_img, side, with_index=True):
+            return slot_items if side == "left" else []
+
+        with mock.patch.object(R.L, "river_slots", side_effect=river_slots), \
+                mock.patch.object(R.L, "_faces_in", return_value=faces), \
+                mock.patch.object(R, "prepare", side_effect=lambda im, rot=0: im):
+            out, conf, indices = rec._read_rivers(img)
+        self.assertEqual(out["left"], ["4m", "4m", "4m", "4m"])
+        self.assertEqual(indices["left"], [0, 1, 2, 3])
+
     def test_all_matched_slots_are_kept(self):
         out, conf, indices, seen = self._run(n_slots=5, n_faces=5)
         self.assertEqual(len(out["left"]), 5)

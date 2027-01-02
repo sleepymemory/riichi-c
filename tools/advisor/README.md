@@ -271,6 +271,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/advisor/live_overl
 - 发牌时局数/本场/场风变化会清空牌河、副露、立直和手牌缓存；新一帧重新识别。局数/本场/场风变化必须连续两帧一致（`ROUND_CHANGE_CONFIRM_FRAMES=2`）才生效：单帧把局数读错（如東4 读成東1）时整帧忽略，不能立刻清空中局状态，否则已有副露/立直的中局无法重建模型，会一直卡到下一局（2027-01-02 21:38 案）。
 - 局名牌的场风模板必须按真实 `state.bakaze` 标注：`build_templates` 原先用 `(kyoku-1)//4` 推场风，而 `kyoku` 只有 1..4，结果模板库只有“東”，南风场的“南”被最接近的“東”顶替，悬浮窗一直显示 E1–E4。现在 `kyoku_label()` 使用 `bakaze`（E/S/W/N）生成東/南/西/北，并从本日录制补入南1–4 的模板；`parse_kyoku()` 返回原始汉字，`live.py` 再映射为 E/S/W/N。重建模板库时要确保模板中包含南/西/北。
 - 牌河读取对别家先用连通域找真实牌面（`_faces_in`），固定槽位只保留“吸附到真实牌面”的项；没吸附到牌面的空槽/高亮残影直接丢弃，不再拿槽位原图硬分类。否则左家牌河最后一个空槽在弃牌高亮时会被读成幽灵白板 `P`，`last_discard=P` 让 call 窗口的 mask 没有吃/碰动作而漏掉吃牌提示（2027-01-02 19:25/19:34/19:42 三处；整条河置信度 >0.9，`RIVER_CONF_MIN` 挡不住）。
+- 立直宣言牌相对该家牌河再转 90°：左/右家牌河平时横躺（`w>h`），宣言牌竖起来后 `w<=h`。牌面不能按固定朝向过滤（否则宣言牌被丢弃 → 牌河不增长 → 对手立直宣言牌的吃/碰机会提示不出来；2027-01-02 22:29 左家 4m 案），现统一用 `min(w,h) < 40` 过滤。
 - 对手刚弃牌的 8 秒窗口内，手牌 OCR 偶尔少认 1 张（12 张）而 `state` 手牌仍为 13 张、副露数一致时，`live_watch` 仍按 call 窗口判断（`short_hand_call_window`），不再落到 `hand+meld=12` 的 waiting；用于避免 0.25s 轮询跳过短暂恢复帧导致漏掉吃/碰窗口（2027-01-02 19:43:41 南3 8p）。
 - 副露/杠识别仍依赖 OCR 分组，可能跳变；对家横排副露用 `layout.group_melds_horizontal_variants` 枚举 3/4 张切法（碰+加杠 vs 加杠+碰），`recognize` 按牌面置信度选最佳；`LiveModel` 从空桌按 mjai 事件重建（中途接入时有副露/立直/杠会等下一局），识别不到目标牌或中途接入的局会停留在等待/错误状态，不退回旧 C 编码器。已启动的模型遇到单帧坏事件会回滚保留，不会因此整局失步。
 - `live_watch` 的日志在 `tools/advisor/data/live/live_watch.log`，建议历史可选写 `--jsonl`；看门狗日志在 `tools/advisor/data/live/live_guard.log` 和 `C:\Users\Guoch\dsh_sessions\live_overlay_guard.log`。
