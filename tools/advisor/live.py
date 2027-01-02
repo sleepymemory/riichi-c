@@ -34,6 +34,9 @@ AKA = {"5mr", "5pr", "5sr"}
 # 把人物、按钮或牌背读成了牌面。此时宁可这一帧不更新牌河，也不能
 # 把假牌写进 state（曾把对家动画读成 9s,6p,F,6p,C，导致第五张 6p）。
 RIVER_CONF_MIN = 0.72
+# 场风/局数变化必须连续两帧一致才接受：单帧把「東4局」读成「東1局」会触发
+# 换局清空手牌/牌河/副露，带副露的中局又无法重建，模型会卡到下一局。
+ROUND_CHANGE_CONFIRM_FRAMES = 2
 # 分数向量连续这么多帧不变才视为稳定。OCR 会把自家分数多读 1000（+1000
 # 闪烁）；旧逻辑用相邻两帧 -1000 找立直，会在真实立直者 -1000 后的下一帧
 # 把自家回落误判成立直（2027-01-02 19:37/19:40）。稳定窗口取 3 帧：单帧
@@ -102,6 +105,9 @@ class Tracker:
         self._score_candidate = None
         self._score_candidate_n = 0
         self._score_stable = None
+        # 换局（场风/局数/本场变化）候选与连续帧数，防止单帧误读触发换局清空。
+        self._round_candidate = None
+        self._round_candidate_n = 0
 
     @staticmethod
     def _norm_melds(melds):
@@ -336,6 +342,28 @@ class Tracker:
             self.state = self._blank()
         st = self.state
 
+        # 场风/局数/本场变化先做两帧确认；单帧误读（如東4→東1）整帧不采纳，
+        # 保留当前局的手牌/牌河/副露/宝牌/分数，避免把中局状态清空。
+        rnd = r.get("round") or {}
+        bk_now = {"東": "E", "南": "S", "西": "W", "北": "N",
+                  "E": "E", "S": "S", "W": "W", "N": "N"}.get(
+                      str(rnd.get("bakaze") or ""), None)
+        if rnd.get("kyoku") is not None and st.get("kyoku") is not None:
+            cand = (bk_now or st.get("bakaze"), int(rnd["kyoku"]),
+                    int(rnd["honba"]) if rnd.get("honba") is not None
+                    else st.get("honba"))
+            cur = (st.get("bakaze"), st.get("kyoku"), st.get("honba"))
+            if cand != cur:
+                if self._round_candidate == cand:
+                    self._round_candidate_n += 1
+                else:
+                    self._round_candidate, self._round_candidate_n = cand, 1
+                if self._round_candidate_n < ROUND_CHANGE_CONFIRM_FRAMES:
+                    return st
+            else:
+                self._round_candidate = None
+                self._round_candidate_n = 0
+
         # 手牌：连同副露合计 13/14 张，且连续一致或高置信才采用。
         # 有副露时纯手牌是 10/11、7/8、4/5 张；按 3 张/副露 计总数。
         # 保留赤五信息（5mr/5pr/5sr）；模型与 JSON 复盘使用同一套牌面。
@@ -459,6 +487,8 @@ class Tracker:
             self._dora_round_pending = True
             self.last_discard_ts = None
             self._after_call = False
+            self._round_candidate = None
+            self._round_candidate_n = 0
 
         # 牌河/副露：牌河只增不减，且新增必须连续两帧一致才采纳。
         # 发牌/摸牌动画里 OCR 偶尔会把同一张牌读成 4 张（例如 8s×4、F×4）；
@@ -634,8 +664,8 @@ class Tracker:
         rnd = r.get("round") or {}
         old_kyoku = st.get("kyoku")
         old_honba = st.get("honba")
-        bk = {"東": "E", "南": "S", "西": "W", "北": "N",
-              "E": "E", "S": "S", "W": "W", "N": "N"}.get(str(rnd.get("bakaze") or ""), None)
+        old_bakaze = st.get("bakaze")
+        bk = bk_now
         if bk:
             st["bakaze"] = bk
         for key in ("kyoku", "honba", "kyotaku", "wall_left"):
@@ -647,7 +677,8 @@ class Tracker:
         round_changed = (rnd.get("kyoku") is not None and old_kyoku is not None
                          and (int(rnd["kyoku"]) != int(old_kyoku)
                               or (rnd.get("honba") is not None and old_honba is not None
-                                  and int(rnd["honba"]) != int(old_honba))))
+                                  and int(rnd["honba"]) != int(old_honba))
+                              or (bk is not None and bk != old_bakaze)))
         if round_changed:
             # 新一局：清牌河/副露/立直；手牌下一帧重新读，避免沿用上一局状态。
             st["rivers"] = [[], [], [], []]
@@ -670,6 +701,8 @@ class Tracker:
             self._river_slot_candidate = {}
             self.last_discard_ts = None
             self._after_call = False
+            self._round_candidate = None
+            self._round_candidate_n = 0
         raw_dora = list(r.get("dora_indicators") or [])
         hand_ready = len(st.get("hand") or []) in (13, 14)
         if raw_dora and (hand_ready or not self._dora_round_pending):
@@ -708,6 +741,7 @@ class Tracker:
             and not self._meld_candidate
             and self._hand_candidate is None
             and self._pending_drop is None
+            and self._round_candidate is None
             and bool(st["hand"]))
         return st
 

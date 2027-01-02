@@ -38,10 +38,12 @@ class TestLivePhase(unittest.TestCase):
         st = tr.update(None)
         self.assertEqual(st["dora"], ["8m"])
 
-        # 进入下一局，宝牌读数换成 1m：换局当帧不能沿用旧局的 8m。
+        # 进入下一局，宝牌读数换成 1m：换局需连续两帧确认，确认当帧清空宝牌。
         r = result(hand, dora=["1m"])
         r["round"]["kyoku"] = 2
         tr.rec.recognize = lambda _img: r
+        st = tr.update(None)
+        self.assertEqual(st["dora"], ["8m"], "单帧换局不成立，保持旧局宝牌")
         st = tr.update(None)
         self.assertEqual(st["dora"], [], "换局时必须清空宝牌，不能沿用上一局读数")
         st = tr.update(None)
@@ -55,6 +57,37 @@ class TestLivePhase(unittest.TestCase):
         tr.rec.recognize = lambda _img: r
         st = tr.update(None)
         self.assertEqual(st["dora"], ["1m", "5m"])
+
+    def test_single_frame_round_glitch_keeps_state(self):
+        """单帧把局数读错（如東4→東1）时不能清空中局状态。"""
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        thirteen = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                    "1p", "2p", "3p", "4p"]
+        r = result(thirteen, self_river=["9s"], dora=["8m"])
+        tr.rec.recognize = lambda _img: r
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["kyoku"], 1)
+        self.assertEqual(len(st["hand"]), 13)
+        self.assertEqual(st["rivers"][0], ["9s"])
+        self.assertEqual(st["dora"], ["8m"])
+
+        # 单帧误读成東4局、手牌/牌河全空：整帧忽略。
+        glitch = result([], self_river=[], dora=["1m"])
+        glitch["round"]["kyoku"] = 4
+        tr.rec.recognize = lambda _img: glitch
+        st = tr.update(None)
+        self.assertEqual(st["kyoku"], 1, "单帧局数误读不能换局")
+        self.assertEqual(len(st["hand"]), 13)
+        self.assertEqual(st["rivers"][0], ["9s"])
+        self.assertEqual(st["dora"], ["8m"])
+
+        # 回到原局后状态仍完整。
+        tr.rec.recognize = lambda _img: result(thirteen, self_river=["9s"], dora=["8m"])
+        st = tr.update(None)
+        self.assertEqual(st["kyoku"], 1)
+        self.assertEqual(len(st["hand"]), 13)
 
     def test_draw_phase_then_call_phase(self):
         with mock.patch("tools.advisor.live.Recognizer"):
