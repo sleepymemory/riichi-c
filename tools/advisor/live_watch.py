@@ -176,6 +176,23 @@ def pick_one_action(adv: dict, include_discard: bool = True):
     return [name, round(q, 3)]
 
 
+def reach_declaration_discard(live_model, sess):
+    """模型首选立直时，补算宣言舍牌（Mortal 先 reach，再在受限 mask 里选舍牌）。
+
+    在事件流末尾补一条 reach 事件重放到临时 ModelState 再编码，取受限弃牌
+    mask 的 top1。任何失败都返回 None，不影响主建议。
+    """
+    try:
+        obs, mask = live_model.encode_with([{"type": "reach", "actor": live_model.me}])
+        adv = suggest.suggest_obs(sess, obs, mask, top=1)
+        top = adv.get("top") or []
+        if top:
+            return [str(top[0][0]), round(float(top[0][1]), 3)]
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 def _round_items(items, n: int = 5):
     return [[str(name), round(float(q), 4)] for name, q in (items or [])[:n]]
 
@@ -273,18 +290,9 @@ def choose_advice(miai, engine_mode: str, sess, obs, mask, include_discard: bool
     return adv, comp, used
 
 
-def riichi_paused(state: dict) -> bool:
-    """自己已经立直：停止输出牌建议（悬浮窗只显示 riichi 状态）。
-
-    只看自家 ``riichi[0]``；别家立直不影响自家后续摸打建议。
-    """
-    riichi = state.get("riichi") or [False] * 4
-    return bool(riichi[0])
-
-
 def make_payload(status: str, tr: Tracker | None, frame: Path | None, frame_ms, session: str,
                  top=None, special=None, warnings=None, extra: str = "",
-                 legal_calls=None) -> dict:
+                 legal_calls=None, riichi_discard=None) -> dict:
     res = (tr.last_result if tr is not None else None) or {}
     st = (tr.state if tr is not None and tr.state is not None else {}) or {}
     return {
@@ -297,6 +305,7 @@ def make_payload(status: str, tr: Tracker | None, frame: Path | None, frame_ms, 
         "top": top or [],
         "special": special or [],
         "legal_calls": legal_calls or [],
+        "riichi_discard": riichi_discard or [],
         "warnings": warnings or [],
         "extra": extra,
         "state": summarize(st, res) if st else {},
@@ -410,10 +419,6 @@ def main(argv=None) -> int:
         if not res.get("table"):
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra="not a table frame")
-        elif riichi_paused(state):
-            # 自己已经立直：自动摸切/后续决策不再调度模型，悬浮窗只显示状态。
-            payload = make_payload("riichi", tr, frame, frame_ms, session, warnings=warnings,
-                                   extra="riichi declared; model paused")
         elif total not in (13, 14):
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra=f"hand+meld={total}, not 13/14")
@@ -486,9 +491,18 @@ def main(argv=None) -> int:
                                                warnings=warnings,
                                                extra="no legal action yet (state stabilizing)")
                     else:
+                        riichi_discard = None
+                        extra = ""
+                        if one[0] == "立直":
+                            # Mortal 先选立直、下一步再选宣言舍牌；这里补算
+                            # 宣言时该打哪张，悬浮窗显示“立直 + 舍牌”。
+                            riichi_discard = reach_declaration_discard(live_model, sess)
+                            if riichi_discard:
+                                extra = f"立直宣言: 打 {riichi_discard[0]}"
                         payload = make_payload(
                             "advice", tr, frame, frame_ms, session,
-                            top=[one], special=[], warnings=warnings)
+                            top=[one], special=[], warnings=warnings,
+                            extra=extra, riichi_discard=riichi_discard)
                 except Exception as exc:  # noqa: BLE001
                     payload = make_payload("error", tr, frame, frame_ms, session, warnings=warnings,
                                            extra=f"{type(exc).__name__}: {exc}")

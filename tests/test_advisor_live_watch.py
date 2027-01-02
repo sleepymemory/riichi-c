@@ -35,12 +35,8 @@ def _result():
 
 
 class TestLiveWatchRiichiPause(unittest.TestCase):
-    def test_riichi_paused_only_for_self(self):
-        self.assertTrue(live_watch.riichi_paused({"riichi": [True, False, False, False]}))
-        self.assertFalse(live_watch.riichi_paused({"riichi": [False, True, False, False]}))
-        self.assertFalse(live_watch.riichi_paused({}))
-
-    def _run(self, riichi, ready=True, error=None, state=None, result=None):
+    def _run(self, riichi, ready=True, error=None, state=None, result=None,
+             suggest_obs=None):
         state = state or _state(riichi)
         result = result or _result()
 
@@ -65,6 +61,9 @@ class TestLiveWatchRiichiPause(unittest.TestCase):
             def encode(self):
                 return None, [0] * 46
 
+            def encode_with(self, extra_events):
+                return None, [0] * 46
+
         fake_suggest = mock.Mock()
         fake_suggest.suggest_obs.return_value = {"top": [["1m", 0.9]], "special": []}
         fake_suggest.load_session.return_value = object()
@@ -81,13 +80,70 @@ class TestLiveWatchRiichiPause(unittest.TestCase):
             payload = json.loads(out.read_text(encoding="utf-8"))
             return payload, fake_suggest
 
-    def test_self_riichi_does_not_call_model_for_advice(self):
+    def test_self_riichi_still_gives_advice(self):
+        # 立直后仍需显示该打的牌（立直后 libriichi 的 mask 只允许摸切/暗杠）。
         payload, fake_suggest = self._run([True, False, False, False])
-        self.assertEqual(payload["status"], "riichi")
-        self.assertEqual(payload["top"], [])
-        self.assertEqual(payload["special"], [])
-        self.assertIn("model paused", payload["extra"])
-        fake_suggest.suggest_obs.assert_not_called()
+        self.assertEqual(payload["status"], "advice")
+        self.assertEqual(payload["top"], [["1m", 0.9]])
+        fake_suggest.suggest_obs.assert_called_once()
+
+    def test_riichi_recommendation_shows_declaration_discard(self):
+        state = _state([False] * 4)
+        result = _result()
+        calls = {"n": 0}
+
+        class FakeTracker:
+            def __init__(self, *args, **kwargs):
+                self.last_result = result
+                self.state = state
+                self.last_discard_ts = None
+
+            def update(self, arr):
+                return state
+
+        class FakeModel:
+            def __init__(self):
+                self.error = None
+                self.warnings = []
+                self.ready = True
+                self.me = 0
+                self.version = 4
+
+            def sync(self, st):
+                return True
+
+            def encode(self):
+                return None, [0] * 46
+
+            def encode_with(self, extra_events):
+                assert extra_events == [{"type": "reach", "actor": 0}]
+                return None, [0] * 46
+
+        def suggest_obs(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {"top": [], "special": [["立直", 0.5]]}
+            return {"top": [["5m", 0.3]], "special": []}
+
+        fake_suggest = mock.Mock()
+        fake_suggest.suggest_obs.side_effect = suggest_obs
+        fake_suggest.load_session.return_value = object()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "live_advice.json"
+            argv = ["--image", str(Path(tmp) / "f1.jpg"), "--out", str(out)]
+            with mock.patch.object(live_watch, "Tracker", FakeTracker), \
+                    mock.patch.object(live_watch, "LiveModel", FakeModel), \
+                    mock.patch.object(live_watch, "suggest", fake_suggest), \
+                    mock.patch.object(live_watch.Image, "open"), \
+                    mock.patch.object(live_watch.L, "norm_image", return_value=None), \
+                    mock.patch("builtins.print"):
+                live_watch.main(argv)
+            payload = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(payload["status"], "advice")
+        self.assertEqual(payload["top"], [["立直", 0.5]])
+        self.assertEqual(payload["riichi_discard"], ["5m", 0.3])
+        self.assertEqual(payload["extra"], "立直宣言: 打 5m")
+        self.assertEqual(calls["n"], 2)
 
     def test_opponent_riichi_still_gives_advice(self):
         payload, fake_suggest = self._run([False, True, False, False])

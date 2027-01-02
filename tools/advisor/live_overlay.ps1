@@ -151,7 +151,12 @@ try {
             $top = @($j.top)
             $lblBest.Text = [string]$top[0][0]
             $lblBest.ForeColor = [System.Drawing.Color]::White
-            $lblTop.Text = ("q {0:N2}" -f [double]$top[0][1])
+            $rd = $j.riichi_discard
+            if ($rd -and $rd.Count -gt 1) {
+                $lblTop.Text = ("riichi discard: {0}  (q {1:N2})" -f [string]$rd[0], [double]$rd[1])
+            } else {
+                $lblTop.Text = ("q {0:N2}" -f [double]$top[0][1])
+            }
             $st = $j.state
             $dora = @($st.dora) -join ','
             $scores = @($st.scores) -join '/'

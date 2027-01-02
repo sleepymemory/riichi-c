@@ -271,6 +271,23 @@ class LiveModel:
         self._fix_rank(obs)
         return obs, mask
 
+    def encode_with(self, extra_events):
+        """在事件流末尾追加事件重放后编码（不修改当前模型）。
+
+        用于“模型首选立直，想显示宣言舍牌”：追加 reach 事件后，libriichi 的
+        弃牌 mask 才限制为宣言舍牌候选。任何非法追加由调用方捕获。
+        """
+        if self.model is None:
+            raise LiveModelError(self.error or "live model is not synchronized yet")
+        ms = ModelState(self.me, self.version)
+        for ev in self.events:
+            ms.update(ev)
+        for ev in extra_events:
+            ms.update(ev)
+        obs, mask = ms.encode()
+        self._fix_rank(obs)
+        return obs, mask
+
     def _fix_rank(self, obs):
         """按训练时 libriichi 的绝对座位顺序计算并列名次。
 
@@ -941,21 +958,34 @@ class LiveModel:
             rivers = cur["rivers"][p]
             decl_len = self._riichi_pending.get(p)
             if decl_len is None:
-                # 宣言牌是否已经发成事件：若事件流最后一条就是该玩家的
-                # dahai，这张河牌就是宣言牌，立即插入 reach；否则（Tracker
-                # 先看到立直标记/扣分、牌河晚一两帧才提交）等下一张 p 的
-                # 牌河出现后再把 reach 插在它之前；不能先插在旧弃牌前，
-                # 否则下一帧宣言牌会变成顺序错乱的第二次摸打。
-                last = None
-                for e in reversed(self.events):
-                    if e.get("type") != "dora":
-                        last = e
-                        break
-                if (last is not None and last.get("type") == "dahai"
-                        and int(last.get("actor", -1)) == p):
-                    decl_len = len(rivers)
+                provided = None
+                try:
+                    provided = (st.get("riichi_decl_len") or [None] * 4)[p]
+                except Exception:  # noqa: BLE001
+                    provided = None
+                if provided is not None and int(provided) > 0:
+                    # Tracker 在确认立直时记录了宣言牌在牌河里的序号（分数
+                    # 稳定要等几帧，事件流最后一条 dahai 往往已经不是立直
+                    # 者；旧启发式会误等下一张弃牌）。有明确序号就按它插入
+                    # reach。
+                    decl_len = int(provided)
                 else:
-                    decl_len = len(rivers) + 1
+                    # 宣言牌是否已经发成事件：若事件流最后一条就是该玩家
+                    # 的 dahai，这张河牌就是宣言牌，立即插入 reach；否则
+                    # （Tracker 先看到立直标记/扣分、牌河晚一两帧才提交）
+                    # 等下一张 p 的牌河出现后再把 reach 插在它之前；不能先
+                    # 插在旧弃牌前，否则下一帧宣言牌会变成顺序错乱的第二
+                    # 次摸打。
+                    last = None
+                    for e in reversed(self.events):
+                        if e.get("type") != "dora":
+                            last = e
+                            break
+                    if (last is not None and last.get("type") == "dahai"
+                            and int(last.get("actor", -1)) == p):
+                        decl_len = len(rivers)
+                    else:
+                        decl_len = len(rivers) + 1
                 self._riichi_pending[p] = decl_len
             if len(rivers) < decl_len:
                 continue

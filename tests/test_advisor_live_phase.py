@@ -710,6 +710,41 @@ class TestLivePhase(unittest.TestCase):
         self.assertIn("5pr", st["hand"])
         self.assertNotIn("5mr", st["hand"])
 
+    def _score_state(self):
+        return {"bakaze": "E", "jikaze": "E", "kyoku": 1, "honba": 0, "kyotaku": 0,
+                "scores": [25000] * 4, "hand": [], "melds": [[], [], [], []],
+                "rivers": [["1m", "2m"], [], [], []], "dora": [],
+                "riichi": [False] * 4, "riichi_accepted": [False] * 4,
+                "riichi_decl_len": [None] * 4, "settled": False}
+
+    def test_score_flicker_does_not_mark_self_riichi(self):
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        st = self._score_state()
+        for _ in range(3):
+            tr._update_scores(st, [41000, 21400, 33000, 4600], False)
+        # 下家立直（-1000）同帧自家 OCR 闪烁多读 +1000，持续两帧
+        for _ in range(2):
+            tr._update_scores(st, [42000, 20400, 33000, 4600], False)
+        self.assertEqual(st["riichi"], [False] * 4)
+        # 自家回落到正确值：总和 -1000 且只有下家减少 1000
+        for _ in range(3):
+            tr._update_scores(st, [41000, 20400, 33000, 4600], False)
+        self.assertEqual(st["riichi"], [False, True, False, False])
+        self.assertEqual(st["riichi_accepted"], [False, True, False, False])
+
+    def test_stable_score_drop_marks_self_riichi_with_decl_len(self):
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        st = self._score_state()
+        for _ in range(3):
+            tr._update_scores(st, [25000] * 4, False)
+        st["rivers"][0] = ["1m", "2m"]
+        for _ in range(3):
+            tr._update_scores(st, [24000, 25000, 25000, 25000], False)
+        self.assertEqual(st["riichi"], [True, False, False, False])
+        self.assertEqual(st["riichi_decl_len"][0], 2)
+
     def test_left_meld_boxes_exclude_hand_column(self):
         from tools.advisor.ocr.layout import left_meld_box_ok
 

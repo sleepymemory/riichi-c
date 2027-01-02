@@ -34,6 +34,11 @@ AKA = {"5mr", "5pr", "5sr"}
 # 把人物、按钮或牌背读成了牌面。此时宁可这一帧不更新牌河，也不能
 # 把假牌写进 state（曾把对家动画读成 9s,6p,F,6p,C，导致第五张 6p）。
 RIVER_CONF_MIN = 0.72
+# 分数向量连续这么多帧不变才视为稳定。OCR 会把自家分数多读 1000（+1000
+# 闪烁）；旧逻辑用相邻两帧 -1000 找立直，会在真实立直者 -1000 后的下一帧
+# 把自家回落误判成立直（2027-01-02 19:37/19:40）。稳定窗口取 3 帧：单帧
+# 闪烁被丢弃，而真正 -1000 后的正确向量稳定 3 帧即可触发（约 0.6–0.9s）。
+SCORE_STABLE_FRAMES = 3
 
 
 def base(t: str) -> str:
@@ -93,6 +98,10 @@ class Tracker:
         self._river_slot_candidate = {}
         # phase 只保留作展示/兼容；实时模型由 LiveModel → libriichi 决定合法动作。
         self._after_call = False
+        # 立直检测用稳定的分数向量基线（见 _update_scores）。
+        self._score_candidate = None
+        self._score_candidate_n = 0
+        self._score_stable = None
 
     @staticmethod
     def _norm_melds(melds):
@@ -257,10 +266,65 @@ class Tracker:
                     rivers=[[], [], [], []], dora=[], ura=[], wall_left=70,
                     phase=0, last_tsumo=None, hand_drawn=None, last_discard=None,
                     last_discard_seat=None, riichi=[False] * 4,
-                    riichi_accepted=[False] * 4, doras_seen=0,
+                    riichi_accepted=[False] * 4,
+                    # 立直宣言牌在各自牌河里的序号（1-based）；LiveModel 用它把
+                    # reach 事件插到宣言牌 dahai 之前。None 表示还未确认。
+                    riichi_decl_len=[None] * 4, doras_seen=0,
                     # LiveModel 只能在牌河/副露/手牌的 OCR 两帧确认都落定后
                     # 才启动；否则启动瞬间“空牌河”会把历史弃牌当新弃牌重放。
                     settled=False)
+
+    def _update_scores(self, st, new_scores, round_changed):
+        """用连续多帧稳定的分数向量检测立直。
+
+        旧实现用相邻两帧差值找 -1000（立直供托）。OCR 偶尔把自家分数多读
+        1000（+1000 闪烁）：真实立直者 -1000 的那一帧两者抵消（总和不变），
+        下一帧自家回落到正确值时的 -1000 反而被当成自家立直（2027-01-02
+        19:37/19:40 两次误判）。这里要求候选分数向量连续 SCORE_STABLE_FRAMES
+        帧一致才视为稳定，再与上一稳定向量比较：只有总和恰好 -1000 且恰好
+        一个座位减少 900..1100、其余不变时才补立直标记并记录宣言牌序号；
+        同总分的座位互换（+1000 闪烁与 -1000 抵消）、±1000 闪烁、以及非立直
+        的总和变化都不做立直判定。只有大幅变化（结算/换局残留，任一座位
+        变化 >=1500）才重设基线。
+        """
+        if round_changed:
+            self._score_candidate = None
+            self._score_candidate_n = 0
+            self._score_stable = None
+        cand = tuple(int(x) for x in new_scores)
+        if len(cand) != 4:
+            return
+        if self._score_candidate == cand:
+            self._score_candidate_n += 1
+        else:
+            self._score_candidate = cand
+            self._score_candidate_n = 1
+        if self._score_candidate_n < SCORE_STABLE_FRAMES:
+            return
+        if self._score_stable is None:
+            self._score_stable = list(cand)
+            return
+        old = tuple(self._score_stable)
+        if old == cand:
+            return
+        old_total = sum(old)
+        new_total = sum(cand)
+        if new_total == old_total - 1000:
+            diffs = [old[i] - cand[i] for i in range(4)]
+            drops = [i for i, d in enumerate(diffs) if 900 <= d <= 1100]
+            if (len(drops) == 1
+                    and all(abs(diffs[i]) < 120 for i in range(4) if i != drops[0])):
+                p = drops[0]
+                if not st["riichi"][p]:
+                    st["riichi"][p] = True
+                    st["riichi_accepted"][p] = True
+                    st["riichi_decl_len"][p] = len(st["rivers"][p]) or None
+                self._score_stable = list(cand)
+                return
+        if any(abs(old[i] - cand[i]) >= 1500 for i in range(4)):
+            # 结算/换局残留等大幅变化：重设基线，不用于立直检测。
+            self._score_stable = list(cand)
+        # 其余情况（±1000 闪烁互换、非大幅同总分变化）保持旧基线。
 
     # ---------------------------------------------------------------- update
     def update(self, img: np.ndarray) -> dict:
@@ -594,6 +658,7 @@ class Tracker:
             st["last_discard_seat"] = None
             st["riichi"] = [False] * 4
             st["riichi_accepted"] = [False] * 4
+            st["riichi_decl_len"] = [None] * 4
             st["phase"] = 0
             st["dora"] = []
             self._dora_candidate = None
@@ -631,20 +696,10 @@ class Tracker:
                 self._dora_round_pending = False
             else:
                 self._dora_candidate = raw_dora
-        old_scores = list(st.get("scores") or [])
         if r.get("scores") and all(s is not None for s in r["scores"]):
             new_scores = [int(x) for x in r["scores"]]
-            if len(old_scores) == 4 and all(isinstance(x, (int, float)) for x in old_scores):
-                diffs = [old_scores[i] - new_scores[i] for i in range(4)]
-                drops = [i for i, d in enumerate(diffs) if 900 <= d <= 1100]
-                # 第一次立直会单独扣 1000 点；用这个变化给玩家补上 riichi 标记。
-                if (not round_changed
-                        and len(drops) == 1
-                        and all(abs(diffs[i]) < 120 for i in range(4) if i not in drops)
-                        and not st["riichi"][drops[0]]):
-                    st["riichi"][drops[0]] = True
-                    st["riichi_accepted"][drops[0]] = True
             st["scores"] = new_scores
+            self._update_scores(st, new_scores, round_changed)
         # 给 LiveModel 的启动条件：所有两帧确认候选都为空、且牌局已有手牌。
         # 若在 OCR 尚未填完初始牌河/副露时启动，模型会把历史弃牌误当成新弃牌。
         st["settled"] = (
