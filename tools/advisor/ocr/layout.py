@@ -620,6 +620,39 @@ def group_melds(slots, gap: int = 26, min_size: int = 3):
     return [g for g in groups if len(g) >= min_size]
 
 
+def group_melds_horizontal_variants(slots, gap: int = 26, min_size: int = 3):
+    """对家横排副露的分组候选（枚举 3/4 张的切法）。
+
+    对家两组副露紧挨着时 ``group_melds`` 会把 6/7/9/10 张并成一组；
+    7 张可能是碰+加杠（3+4）或加杠+碰（4+3），不能固定从左按 3+4
+    切——切错边界会让 4 张的组只剩 3 张真牌，分类器把 3 张的组硬凑
+    成 4 张同牌（2027-01-02 20:35 对家碰東+加杠南被读成碰南+杠東）。
+    这里把所有能恰好切成 3/4 张的组合都列出来，交给牌面置信度选。
+    无法恰好切完（如 5 张）时退化为允许丢掉末尾不足 3 张的框。
+    """
+    def split_34(seq):
+        def rec(rest, exact):
+            if not rest:
+                return [[]]
+            if len(rest) < 3:
+                return [] if exact else [[]]
+            out = []
+            for step in (3, 4):
+                if len(rest) >= step:
+                    for tail in rec(rest[step:], exact):
+                        out.append([rest[:step]] + tail)
+            return out
+
+        exact = rec(list(seq), True)
+        return exact if exact else rec(list(seq), False)
+
+    raw_groups = group_melds(slots, gap=gap, min_size=min_size)
+    variants = [[]]
+    for g in raw_groups:
+        variants = [v + p for v in variants for p in split_34(g)]
+    return variants
+
+
 def group_melds_vertical_variants(slots, img=None, min_size: int = 3, limit: int = 16):
     """左右两家副露的分组候选。
 

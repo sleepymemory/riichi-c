@@ -501,12 +501,28 @@ class LiveModel:
                     diff = Counter(base(x) for x in nt) - Counter(base(x) for x in ot)
                     if diff:
                         added = next(t for t in nt if base(t) in diff)
-                    if p == 0:
-                        model = self._maybe_self_draw_before_meld(
-                            st, prev_hand, cur_hand, [added], model, events)
-                    model = self._emit(model, events,
-                                       {"type": "kakan", "actor": p, "pai": added,
-                                        "consumed": list(ot)})
+                    saved_events = copy.deepcopy(events)
+                    saved_no_draw = list(self._no_draw)
+                    try:
+                        if p == 0:
+                            model = self._maybe_self_draw_before_meld(
+                                st, prev_hand, cur_hand, [added], model, events)
+                        model = self._emit(model, events,
+                                           {"type": "kakan", "actor": p, "pai": added,
+                                            "consumed": list(ot)})
+                    except (LiveModelError, RuntimeError) as exc:
+                        # 加杠升级若是 OCR 误读（例如把碰读成 4 张导致第 5
+                        # 张同牌），不能把整局模型打断：回滚事件并保留原副露，
+                        # 等后续 OCR 恢复；不能像普通新副露那样留到下一帧
+                        # 再抛错，否则会一直卡在 out-of-sync。
+                        events[:] = saved_events
+                        model = self._replay(events)
+                        self._no_draw = saved_no_draw
+                        self.warnings.append(
+                            f"ignored unverifiable kakan for {SIDES[p]}: {exc}")
+                        used_new.add(ni)
+                        matched_old.add(oi)
+                        break
                     self._no_draw[p] = False
                     used_new.add(ni)
                     matched_old.add(oi)

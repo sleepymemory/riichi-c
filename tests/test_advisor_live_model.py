@@ -586,7 +586,8 @@ class TestLiveModel(unittest.TestCase):
         self.assertIsNone(lm.error)
         self.assertTrue(lm.ready)
 
-        # 对照：不修正旧 dora 时，同样的加杠会报第五张 8m。
+        # 对照：不修正旧 dora 时，同样的加杠会撞上第五张 8m；加杠误读
+        # 不能让整局模型失步，而是回滚该加杠、保留原碰并记 warning。
         tr2, st2 = fresh()
         lm2 = LiveModel()
         self.assertTrue(lm2.sync(st2), lm2.error)
@@ -598,8 +599,15 @@ class TestLiveModel(unittest.TestCase):
         tr2.melds[1].append({"type": "pon", "tiles": ["8m", "8m", "8m"]})
         self.assertTrue(lm2.sync(tr2.state()), lm2.error)
         tr2.melds[1][0] = {"type": "kan", "tiles": ["8m"] * 4}
-        self.assertFalse(lm2.sync(tr2.state()))
-        self.assertIn("fifth 8m", lm2.error)
+        self.assertTrue(lm2.sync(tr2.state()), lm2.error)
+        self.assertIsNone(lm2.error)
+        self.assertTrue(lm2.ready)
+        self.assertTrue(any("ignored unverifiable kakan" in w for w in lm2.warnings),
+                        lm2.warnings)
+        self.assertFalse(any(e.get("type") == "kakan" for e in lm2.events))
+        # 误读状态持续时下一帧仍正常同步（不反复报错）。
+        self.assertTrue(lm2.sync(tr2.state()), lm2.error)
+        self.assertIsNone(lm2.error)
 
 
 if __name__ == "__main__":

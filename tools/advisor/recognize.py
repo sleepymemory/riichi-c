@@ -211,19 +211,9 @@ class Recognizer:
                 group_variants = L.group_melds_vertical_variants(slots, img, min_size=3)
             else:
                 # 对家副露横排在桌沿，相邻两组之间间隙很小，group_melds 会
-                # 把 6/9 张并成一组；按 3 张（或 4 张杠）再切成单组。
-                raw_groups = L.group_melds(slots, min_size=3)
-                groups = []
-                for g in raw_groups:
-                    i = 0
-                    while i < len(g):
-                        rem = len(g) - i
-                        step = 4 if rem == 4 else 3
-                        part = g[i:i + step]
-                        if len(part) >= 3:
-                            groups.append(part)
-                        i += step
-                group_variants = [groups]
+                # 把 6/7/9/10 张并成一组；枚举所有 3/4 张切法，再交给牌面
+                # 置信度选最佳（具体原因见 layout.group_melds_horizontal_variants）。
+                group_variants = L.group_melds_horizontal_variants(slots, min_size=3)
 
             cand_cache = {}
 
