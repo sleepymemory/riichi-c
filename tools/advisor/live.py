@@ -218,14 +218,24 @@ class Tracker:
     def _new_river_slots(slot_map, raw_slots):
         """已提交牌河之后真正新增的槽位；旧槽位标签变化/漏检不算新弃牌。
 
-        slot_map 为空表示刚开始跟踪（可能从中局启动），此时当前可见的所有
-        槽位都是待确认的初始牌河；之后只接受比已提交最大槽位更大的槽位。
-        被鸣走的牌会留下空槽，其槽位号仍保留在 slot_map 里，不能复用。
+        slot_map 为空表示刚开始跟踪（可能从中局启动），此时只接受从 0 开始
+        连续出现的初始牌河；之后只接受紧接着已提交最大槽位的新槽位
+        （max+1、max+2...）。牌河显示是连续的（被鸣走时整体左移），
+        因此中间出现空洞的槽位一定是动画/高亮误检的幽灵框，或漏读了
+        中间某张：此时不要提交——否则幽灵槽位会提前把最大槽位推后，
+        之后真实弃牌（槽位更小）永远无法提交，手牌也跟着冻结。
         """
-        if not slot_map:
-            return dict(raw_slots)
-        last = max(slot_map)
-        return {i: t for i, t in raw_slots if i > last}
+        ordered = sorted((int(i), t) for i, t in (raw_slots or []))
+        last = max(slot_map) if slot_map else -1
+        new = {}
+        for i, t in ordered:
+            if i <= last:
+                continue  # 旧槽位（已提交过的）无论标签怎么抖都不算新弃牌
+            if i != last + 1:
+                break  # 空洞：无法确认中间缺失的是漏读还是幽灵框
+            new[i] = t
+            last = i
+        return new
 
     def _remove_called_slot(self, side, tile):
         """被鸣走的牌从牌河显示中消失：删掉对应槽位并把更高槽位左移一位。"""

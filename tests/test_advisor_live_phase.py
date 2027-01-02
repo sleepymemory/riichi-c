@@ -541,6 +541,100 @@ class TestLivePhase(unittest.TestCase):
         self.assertEqual(len(st["hand"]), 13)
         self.assertEqual(st["hand"], sorted(real))
 
+    def test_indexed_river_gap_phantom_does_not_freeze_self(self):
+        """槽位 4 的幽灵弃牌不能让 max 越过真实牌河，否则后续弃牌全被卡住。"""
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        hand13 = sorted(["1m", "1p", "2m", "4m", "5m", "5p", "5pr",
+                         "6p", "6s", "7p", "7s", "9p", "F"])
+        with9m = sorted(hand13 + ["9m"])
+        after1p = sorted([t for t in with9m if t != "1p"])
+        draw4s = sorted(after1p + ["4s"])
+        afterF = sorted([t for t in draw4s if t != "F"])
+
+        def frame(hand, river, idx):
+            r = result(hand, self_river=river)
+            r["river_indices"] = {"self": list(idx), "right": [],
+                                  "top": [], "left": []}
+            r["rivers_confidence"] = {"self": 0.98, "right": 1.0,
+                                      "top": 1.0, "left": 1.0}
+            return r
+
+        # 已提交 W、1s 两个真实弃牌槽位。
+        tr.rec.recognize = lambda _img: frame(hand13, ["W", "1s"], [0, 1])
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][0], ["W", "1s"])
+        self.assertEqual(tr._river_slot_map["self"], {0: "W", 1: "1s"})
+
+        # OCR 在空槽位 4 误检出一张 2s（连续两帧）：不能提交，也不能推进
+        # 槽位 frontier。
+        tr.rec.recognize = lambda _img: frame(hand13, ["W", "1s", "2s"], [0, 1, 4])
+        for _ in range(4):
+            st = tr.update(None)
+        self.assertEqual(st["rivers"][0], ["W", "1s"])
+        self.assertEqual(tr._river_slot_map["self"], {0: "W", 1: "1s"})
+
+        # 摸 9m：13 -> 14 张。
+        tr.rec.recognize = lambda _img: frame(with9m, ["W", "1s"], [0, 1])
+        for _ in range(3):
+            st = tr.update(None)
+        self.assertEqual(len(st["hand"]), 14)
+
+        # 打 1p（14 -> 13），槽位 2 才是真实的第三张弃牌。
+        tr.rec.recognize = lambda _img: frame(after1p, ["W", "1s", "1p"], [0, 1, 2])
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][0], ["W", "1s"])
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][0], ["W", "1s", "1p"])
+        self.assertEqual(len(st["hand"]), 13)
+        self.assertEqual(tr._river_slot_map["self"], {0: "W", 1: "1s", 2: "1p"})
+        self.assertEqual(st["hand"], after1p)
+
+        # 摸 4s 再打 F：槽位 3 正常提交。
+        tr.rec.recognize = lambda _img: frame(draw4s, ["W", "1s", "1p"], [0, 1, 2])
+        for _ in range(3):
+            st = tr.update(None)
+        self.assertEqual(len(st["hand"]), 14)
+        tr.rec.recognize = lambda _img: frame(
+            afterF, ["W", "1s", "1p", "F"], [0, 1, 2, 3])
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][0], ["W", "1s", "1p", "F"])
+        self.assertEqual(st["hand"], afterF)
+        self.assertEqual(tr._river_slot_map["self"],
+                         {0: "W", 1: "1s", 2: "1p", 3: "F"})
+
+    def test_indexed_river_gap_in_top_is_not_a_new_discard(self):
+        with mock.patch("tools.advisor.live.Recognizer"):
+            tr = live.Tracker()
+        hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                "1p", "2p", "3p", "4p"]
+
+        def frame(top, indices):
+            r = result(hand)
+            r["rivers"]["top"] = list(top)
+            r["river_indices"] = {"self": [], "right": [], "top": list(indices),
+                                  "left": []}
+            r["rivers_confidence"] = {"self": 1.0, "right": 1.0,
+                                      "top": 0.98, "left": 1.0}
+            return r
+
+        tr.rec.recognize = lambda _img: frame(["S", "N"], [0, 1])
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][2], ["S", "N"])
+        # 槽位 4 的幽灵框（2、3 缺失）不是新弃牌。
+        tr.rec.recognize = lambda _img: frame(["S", "N", "2s"], [0, 1, 4])
+        for _ in range(3):
+            st = tr.update(None)
+        self.assertEqual(st["rivers"][2], ["S", "N"])
+        # 真实的槽位 2 随后出现，应正常提交。
+        tr.rec.recognize = lambda _img: frame(["S", "N", "1p"], [0, 1, 2])
+        tr.update(None)
+        st = tr.update(None)
+        self.assertEqual(st["rivers"][2], ["S", "N", "1p"])
+
     def test_self_river_waits_for_hand_to_drop(self):
         with mock.patch("tools.advisor.live.Recognizer"):
             tr = live.Tracker()
