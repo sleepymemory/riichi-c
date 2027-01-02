@@ -228,6 +228,16 @@ python3 -m tools.advisor.live_guard \
 python3 -m tools.advisor.live_guard --win-dir ... --out ... --jsonl ... \
   --engine shadow            # 或 --engine miai；--miai-topk 48
 
+# 异质牌桌（tools/rh_table.py）：MIAI H 是人类微调权重，与 B 同引擎/同格式
+# （684 动作、128 帧窗口），但权重和 bot id 不同：必须写 :H，不能加载 H 权重
+# 却传 B（H 与 B 的顺位点/计分不同，见 lib.scoring）。H 权重
+# build/miai/riichi-4p-H-2613.safetensors 不随仓库分发（Miai Model License 1.0）。
+# 每局按座位轮换，H 会坐遍四个位置；下面四份规格为 H + 3×B。
+~/.venvs/riichienv/bin/python tools/rh_table.py \
+  --agents 'x:build/miai/riichi-4p-H-2613.safetensors:H,x:build/miai/riichi-4p-2613.safetensors:B,x:build/miai/riichi-4p-2613.safetensors:B,x:build/miai/riichi-4p-2613.safetensors:B' \
+  --games 12 --out build/research/ext_miai_h_smoke --no-log
+# 回归测试：~/.venvs/riichienv/bin/python -m unittest tests.test_ext_miai_h -v
+
 # Windows 端：悬浮窗看门狗（窗口消失/无响应会自动重启；双击关闭写 .closed 后退出）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/advisor/live_overlay_guard.ps1 \
   -Path 'C:\Users\Guoch\dsh_sessions\live_advice.json' ^
