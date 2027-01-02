@@ -163,7 +163,8 @@ class Recognizer:
                     faces.append(b)
             used = set()
             crops = []
-            for (s, _) in slots:
+            kept_idx = []
+            for (s, _), idx in zip(slots, idxs):
                 box = s
                 if faces:
                     c = ((s[0] + s[2]) / 2, (s[1] + s[3]) / 2)
@@ -174,10 +175,16 @@ class Recognizer:
                         d = ((f[0] + f[2]) / 2 - c[0]) ** 2 + ((f[1] + f[3]) / 2 - c[1]) ** 2
                         if d < bd:
                             best, bd = k, d
-                    if best is not None and bd < 45 * 45:
-                        used.add(best)
-                        box = faces[best]
+                    if best is None or bd >= 45 * 45:
+                        # 格位没吸附到真实牌面 = 空槽/高亮残影（例如左家牌河尾部
+                        # 的幽灵白板 P，2027-01-02 19:25/19:34/19:42）。不能用
+                        # 槽位原图硬分类，否则整条河的平均置信度反而正常（>0.9），
+                        # 会被当作新弃牌提交给 Tracker/LiveModel。
+                        continue
+                    used.add(best)
+                    box = faces[best]
                 crops.append(box)
+                kept_idx.append(idx)
             rots = (0,) if side == "self" else (rot, 0)
             best_names, best_probs = [], []
             for b in crops:
@@ -192,7 +199,7 @@ class Recognizer:
                 best_probs.append(max(0.0, best_score))
             out[side] = best_names
             conf[side] = float(np.mean(best_probs)) if best_probs else 0.0
-            indices[side] = idxs
+            indices[side] = kept_idx
         return out, conf, indices
 
     # ---------- 副露 ----------

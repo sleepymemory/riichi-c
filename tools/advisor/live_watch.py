@@ -290,6 +290,21 @@ def choose_advice(miai, engine_mode: str, sess, obs, mask, include_discard: bool
     return adv, comp, used
 
 
+def short_hand_call_window(state: dict, raw_hand, self_melds) -> bool:
+    """对手弃牌瞬间手牌 OCR 偶尔少认 1 张（12 张），但 state 手牌仍为 13 张。
+
+    2027-01-02 19:43:41 南3：唯一一张恢复为 13 张的帧被 0.25s 轮询跳过，
+    整段只看到 12 张 → 漏掉 8p 的吃窗口。此时模型手牌仍来自 state（13 张），
+    只要副露数一致、state 总数为 13，就继续按 call 窗口判断，不再直接
+    落到 ``hand+meld=12`` 的 waiting。
+    """
+    state_hand = state.get("hand") or []
+    state_melds = (state.get("melds") or [[]])[0]
+    return (len(self_melds) == len(state_melds)
+            and len(state_hand) + 3 * len(state_melds) == 13
+            and len(raw_hand) == len(state_hand) - 1)
+
+
 def make_payload(status: str, tr: Tracker | None, frame: Path | None, frame_ms, session: str,
                  top=None, special=None, warnings=None, extra: str = "",
                  legal_calls=None, riichi_discard=None) -> dict:
@@ -419,7 +434,7 @@ def main(argv=None) -> int:
         if not res.get("table"):
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra="not a table frame")
-        elif total not in (13, 14):
+        elif total not in (13, 14) and not short_hand_call_window(state, raw_hand, self_melds):
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra=f"hand+meld={total}, not 13/14")
         elif live_model.error:
@@ -433,14 +448,16 @@ def main(argv=None) -> int:
             # 过渡帧，不是错误；等 dora/手牌齐了自动启动。
             payload = make_payload("waiting", tr, frame, frame_ms, session, warnings=warnings,
                                    extra="model not ready yet; waiting for start info")
-        elif total == 13:
+        elif total == 13 or short_hand_call_window(state, raw_hand, self_melds):
             state_hand = state.get("hand") or []
             state_melds = (state.get("melds") or [[]])[0]
             last_seat = state.get("last_discard_seat")
             recent = (tr.last_discard_ts is not None
                       and time.time() - tr.last_discard_ts < 8.0)
+            short_ok = (total == 12 and len(raw_hand) == len(state_hand) - 1)
             if (state.get("last_discard") and last_seat not in (None, 0) and recent
-                    and raw_hand == state_hand and len(self_melds) == len(state_melds)):
+                    and (raw_hand == state_hand or short_ok)
+                    and len(self_melds) == len(state_melds)):
                 try:
                     if not live_model.ready:
                         raise RuntimeError(live_model.error or "model not synchronized")

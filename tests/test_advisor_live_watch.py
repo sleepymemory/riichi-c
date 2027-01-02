@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -177,6 +178,62 @@ class TestLiveWatchRiichiPause(unittest.TestCase):
         self.assertEqual(payload["legal_calls"], [])
         self.assertIn("model out of sync", payload["extra"])
         fake_suggest.suggest_obs.assert_not_called()
+
+    def test_call_window_tolerates_short_hand_ocr(self):
+        # 对手弃牌时手牌 OCR 偶尔少认 1 张（12/13）；state 仍为 13 张时
+        # 不能直接落到 hand+meld=12 的 waiting，否则漏掉吃/碰窗口。
+        state = _state([False] * 4)
+        state["hand"] = sorted(["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+                                "1p", "2p", "3p", "4p"])
+        state["rivers"] = [[], [], [], ["5m"]]
+        state["last_discard"] = "5m"
+        state["last_discard_seat"] = 3
+        result = _result()
+        result["hand"] = list(state["hand"])[:-1]     # OCR 少一张 = 12
+        result["rivers"] = {"self": [], "right": [], "top": [], "left": ["5m"]}
+
+        class FakeTracker:
+            def __init__(self, *args, **kwargs):
+                self.last_result = result
+                self.state = state
+                self.last_discard_ts = time.time()
+
+            def update(self, arr):
+                return state
+
+        class FakeModel:
+            def __init__(self):
+                self.error = None
+                self.warnings = []
+                self.ready = True
+
+            def sync(self, st):
+                return True
+
+            def encode(self):
+                mask = [0] * 46
+                mask[38] = 1
+                return None, mask
+
+        fake_suggest = mock.Mock()
+        fake_suggest.suggest_obs.return_value = {
+            "top": [], "special": [["吃", 0.2], ["过", 0.1]]}
+        fake_suggest.load_session.return_value = object()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "live_advice.json"
+            argv = ["--image", str(Path(tmp) / "f1.jpg"), "--out", str(out)]
+            with mock.patch.object(live_watch, "Tracker", FakeTracker), \
+                    mock.patch.object(live_watch, "LiveModel", FakeModel), \
+                    mock.patch.object(live_watch, "suggest", fake_suggest), \
+                    mock.patch.object(live_watch.Image, "open"), \
+                    mock.patch.object(live_watch.L, "norm_image", return_value=None), \
+                    mock.patch("builtins.print"):
+                live_watch.main(argv)
+            payload = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(payload["status"], "call")
+        self.assertEqual(payload["legal_calls"], ["吃"])
+        self.assertEqual(payload["special"], [["吃", 0.2]])
+        fake_suggest.suggest_obs.assert_called_once()
 
     def test_startup_not_ready_is_waiting_not_error(self):
         # 起手 14 张但 dora 指示牌还没识别全（Group A）：应显示 waiting，不是 error。
