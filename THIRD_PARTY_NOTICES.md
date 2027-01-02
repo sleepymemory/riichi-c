@@ -57,6 +57,52 @@ committed. Earlier `distill_miai_v*` student checkpoints (v1–v4) are trained b
 distilling MIAI and therefore count as MIAI-derived weights: do not redistribute
 them without that license, attribution and modification/distillation notice.
 
+## External model adapters (optional, local-only)
+
+`tools/rh_table.py` can call external mahjong engines through adapter modules
+(`tools/ext_*.py`, prefix `p:` PXR, `t:` TanyaoDojo, `e:` Epsilon, `l:` RiichiLM,
+`g:` hongdp; MIAI uses the native path above). **No third-party weights or
+external repositories are distributed in this repository**; weights and
+runtimes (venvs, JDK, jars) live outside git (for example under `/tmp` or the
+gitignored `build/`). The registry with paths, environment variables, measured
+latency and status is [`tools/ext_models.json`](tools/ext_models.json), documented
+in [`docs/EXT_MODELS.md`](docs/EXT_MODELS.md). Licences of the engines:
+
+- **PXR** (`tools/ext_pxr.py`): code MIT, Copyright 2026 Shintaro Minami; v1.3
+  weights MIT (`pxr_v1.3.pt`). Earlier v1.0–v1.2 weights are CC BY-NC-4.0 and are
+  not covered by the MIT path. Upstream: <https://github.com/ShintaroMinami/pxr-mahjong>.
+- **TanyaoDojo LeanACNet** (`tools/ext_tanyao.py`, when present on the branch):
+  model weights and core training code MIT; the upstream evaluation bridge
+  `jax_rl/mjai_bot/` links libriichi and is AGPL-3.0 — it is **not** imported or
+  copied here. Upstream: <https://huggingface.co/Twu31/TanyaoDojo>. The measured
+  parameter count of `bc_lean_g402.pkl` is 6,240,184 (not the 12.4M in its card).
+- **Epsilon Prism v4.0** (`tools/ext_epsilon.py`): upstream code GPL-3.0
+  (<https://github.com/eq-y/epsilon>), weights MIT. `EpsilonBridge.java` under
+  `tools/ext_epsilon_bridge/` is our own bridge, provided under
+  GPL-3.0-or-later; it talks to the upstream jar over stdin/stdout JSON lines in
+  a separate JVM process. No Epsilon source, jar or weights are included;
+  redistributing jar+weights+bridge requires complying with GPL-3.0 (source
+  offer) and the MIT notice.
+- **RiichiLM** (`tools/ext_riichilm.py`): code Apache-2.0
+  (<https://github.com/DRAFT12138/RiichiLM>), weights CC-BY-NC-4.0,
+  non-commercial research only (<https://huggingface.co/Draft12138/RiichiLM-Base>).
+- **hongdp LLM_Mahjong** (`tools/ext_hongdp.py`): no licence file (all rights
+  reserved) and no publicly obtainable weights; only an unavailable skeleton is
+  present, with no upstream source or weights copied.
+- **RiichiAudit** (`tools/riichiaudit_offline.py`): code MIT, Copyright 2026
+  feierbuqiu; model weights under the RiichiAudit Model Weights License
+  (`weights/LICENSE-WEIGHTS`), which forbids analysis of in-progress matches
+  (offline review of finished logs only; host exception in section 4). No
+  weights are included.
+- **MIAI**: see the section above (engine MIT by nanomena; weights under the
+  Miai Model License 1.0 with attribution "Miai Mahjong by nanomena").
+
+The evaluation tooling (`tools/eval_stats.py`, `tools/ext_tournament.py`) is
+part of this project and introduces no third-party code. Research notes under
+`build/research/` (not tracked, e.g. `literature_landscape.md` and the
+`ext_*_feasibility.md` records) are background only and are not a licence
+basis.
+
 ## Trademark
 
 "Mortal" is used only to describe the upstream project this work derives from.

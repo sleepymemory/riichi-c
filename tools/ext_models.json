@@ -1,0 +1,223 @@
+{
+  "schema": 1,
+  "updated": "2027-01-02",
+  "description": "Registry of external mahjong AI models integrated with tools/rh_table.py (spec prefixes p/t/e/l/g/x) and offline tools. Local paths are host-specific and not part of the repository; weights and external repositories must never be committed.",
+  "spec_prefixes": {
+    "p": "PXR (tools/ext_pxr.py)",
+    "t": "TanyaoDojo LeanACNet (tools/ext_tanyao.py; dynamic import, may be absent on main)",
+    "e": "Epsilon Prism v4 (tools/ext_epsilon.py + tools/ext_epsilon_bridge/)",
+    "l": "RiichiLM (tools/ext_riichilm.py)",
+    "g": "hongdp LLM_Mahjong (tools/ext_hongdp.py; unavailable skeleton only)",
+    "x": "built-in x: archive/onnx/MIAI: x:<path>:<tag>; MIAI B/H via riichienv_miai"
+  },
+  "models": {
+    "miai": {
+      "id": "miai",
+      "name": "Miai Mahjong (MIAI) B / H",
+      "prefix": "x",
+      "spec_examples": [
+        "x:build/miai/riichi-4p-2613.safetensors:B",
+        "x:build/miai/riichi-4p-H-2613.safetensors:H"
+      ],
+      "adapter": "tools/riichienv_miai.py",
+      "example_command": "~/.venvs/riichienv/bin/python tools/rh_table.py --agents 'x:build/miai/riichi-4p-2613.safetensors:B,x:build/miai/riichi-4p-H-2613.safetensors:H,x:build/miai/riichi-4p-2613.safetensors:B,x:build/miai/riichi-4p-2613.safetensors:B' --games 4 --seed 1 --out build/rh_table_miai",
+      "weights": [
+        "build/miai/riichi-4p-2613.safetensors (B, gitignored)",
+        "build/miai/riichi-4p-H-2613.safetensors (H, gitignored)"
+      ],
+      "weights_in_repo": false,
+      "env": {},
+      "device": "CPU native library (libmikiri_c.so); no GPU path",
+      "latency": "native CPU about 23 ms/step plus full-hand replay 1.2-1.5 s per call; event-path p50 about 17 ms, decision-frame increment p95 30-38 ms",
+      "upstream": "https://github.com/nanomena/mikiri ; https://riichi.miai.moe/",
+      "license": {
+        "code": "MIT (nanomena/mikiri, Copyright 2026 nanomena)",
+        "weights": "Miai Model License 1.0",
+        "attribution": "credit \"Miai Mahjong by nanomena\" with a link to https://riichi.miai.moe/; redistributed or distilled weights must keep the same license, full text, copyright notice, and state modifications/distillation"
+      },
+      "status": "available; B and H verified (H smoke: load + synthetic initial hand); E11 1xMIAI-B vs 3xstudent-v4 1000 games 2.090 vs 2.637",
+      "limits": "weights not in repo (build/miai, gitignored); H strength only lightly smoke-tested (load + synthetic initial hand); review https://riichi.miai.moe/ and the Miai Model License before redistribution or service use"
+    },
+    "pxr": {
+      "id": "pxr",
+      "name": "PXR v1.3",
+      "prefix": "p:",
+      "spec_examples": [
+        "p:/tmp/io_repos/weights/pxr_v1.3.pt"
+      ],
+      "adapter": "tools/ext_pxr.py",
+      "example_command": "PXR_SITE=/tmp/pxr_env ~/.venvs/riichienv/bin/python tools/rh_table.py --agents 'p:/tmp/io_repos/weights/pxr_v1.3.pt,x:build/miai/riichi-4p-H-2613.safetensors:H,x:build/miai/riichi-4p-H-2613.safetensors:H,x:build/miai/riichi-4p-H-2613.safetensors:H' --games 4 --seed 1 --out build/rh_table_pxr",
+      "weights": [
+        "/tmp/io_repos/weights/pxr_v1.3.pt (MIT for v1.3; v1.0-v1.2 are CC BY-NC-4.0)"
+      ],
+      "weights_in_repo": false,
+      "env": {
+        "PXR_SITE": "/tmp/pxr_env (default fallbacks /tmp/pxr_ext_site, /tmp/pxr_env; os.pathsep separated)",
+        "PXR_DEVICE": "cpu/cuda/mps; unset = PXR default: CUDA if available, else MPS, else CPU",
+        "PXR_SAMPLE": "deterministic (default) or stochastic",
+        "PXR_SEED": "seed for stochastic sampling",
+        "PXR_THREADS": "CPU torch threads for PXR (0 = chosen per batch)"
+      },
+      "device": "PXR default: CUDA if available, else MPS, else CPU; host latency measured on CPU",
+      "latency": "CPU single act: median 24.1 ms, p90 31.1 ms, max 110.8 ms (7M-param network); release wheel pxr 1.1.0 with torch 2.12.1 in /tmp/pxr_env",
+      "upstream": "https://github.com/ShintaroMinami/pxr-mahjong",
+      "license": {
+        "code": "MIT (Copyright 2026 Shintaro Minami)",
+        "weights": "MIT for v1.3 (adapter only supports v1.3 under MIT; earlier v1.0-v1.2 weights are CC BY-NC-4.0)",
+        "attribution": "keep MIT copyright notice (Shintaro Minami) when redistributing code/weights"
+      },
+      "status": "available; smoke 8 games 1xPXR vs 3xMIAI-H: PXR avg_rank 2.875, H 2.375 (build/research/ext_pxr_smoke, gitignored)",
+      "limits": "depends on /tmp/pxr_env (pxr 1.1.0, yamawake 0.21.1, riichienv 0.4.8, torch 2.12.1; upstream declares torch >= 2.15); weights not in repo; v1.3 weights MIT, earlier v1.0-v1.2 CC BY-NC-4.0"
+    },
+    "tanyao": {
+      "id": "tanyao",
+      "name": "TanyaoDojo LeanACNet (bc_lean_g402)",
+      "prefix": "t:",
+      "spec_examples": [
+        "t:/tmp/io_repos/weights/bc_lean_g402.pkl",
+        "t:bc_lean_g402.pkl"
+      ],
+      "adapter": "tools/ext_tanyao.py (on feat/ext-tanyao; dynamic import in ext_tournament, main may not have it yet)",
+      "example_command": "after feat/ext-tanyao is merged: ~/.venvs/riichienv/bin/python tools/rh_table.py --agents 't:/tmp/io_repos/weights/bc_lean_g402.pkl,x:build/miai/riichi-4p-2613.safetensors:H,x:build/miai/riichi-4p-2613.safetensors:H,x:build/miai/riichi-4p-2613.safetensors:H' --games 4 --seed 1 --out build/rh_table_tanyao",
+      "weights": [
+        "/tmp/io_repos/weights/bc_lean_g402.pkl (24,965,407 B; 92 float32 arrays; measured 6,240,184 parameters, not the 12.4M stated in the model card)"
+      ],
+      "weights_in_repo": false,
+      "env": {
+        "TANYAO_*": "see tools/ext_tanyao.py docstring once merged (JAX/Flax environment; host venv has no jax/flax)"
+      },
+      "device": "JAX/Flax; weights pickled arrays; implementation on feat/ext-tanyao",
+      "latency": "not measured on host (8-game smoke only; adapter pending merge)",
+      "upstream": "https://huggingface.co/Twu31/TanyaoDojo (revision 67fbc93)",
+      "license": {
+        "code": "MIT for weights and core training code; upstream evaluation bridge jax_rl/mjai_bot/ links libriichi -> AGPL-3.0 (NOT imported or copied here)",
+        "weights": "MIT",
+        "attribution": "credit TanyaoDojo / Twu31 and keep the MIT notice"
+      },
+      "status": "adapter on feat/ext-tanyao, not merged into main; registry kept for upcoming t: prefix. Smoke on branch: 8 games 1xTanyao vs 3xMIAI-H -> Tanyao avg_rank 2.25, H 2.583 (build/research/ext_tanyao_smoke)",
+      "limits": "tools/ext_tanyao.py may be missing on main; requires 87-slot observation with KyokuTracker; JAX not installed in riichienv venv; no measured per-decision latency; upstream evaluation bridge (AGPL) is not used"
+    },
+    "epsilon": {
+      "id": "epsilon",
+      "name": "Epsilon Prism v4.0 (attack/balance/defence)",
+      "prefix": "e:",
+      "spec_examples": [
+        "e:/tmp/io_repos/weights/eps4/epsilon-prism-v4.0-balance",
+        "e:/tmp/io_repos/weights/v4balance.zip"
+      ],
+      "adapter": "tools/ext_epsilon.py + tools/ext_epsilon_bridge/EpsilonBridge.java (bridge GPL-3.0-or-later)",
+      "example_command": "JAVA_HOME=/tmp/epsbridge/jdk-21.0.13.1+2 EPSILON_JAR=/tmp/epsbridge/epsilon-prism-linux.jar ~/.venvs/riichienv/bin/python tools/rh_table.py --agents 'e:/tmp/io_repos/weights/eps4/epsilon-prism-v4.0-balance,x:build/miai/riichi-4p-2613.safetensors:H,x:build/miai/riichi-4p-2613.safetensors:H,x:build/miai/riichi-4p-2613.safetensors:H' --games 2 --seed 1 --out build/rh_table_epsilon",
+      "weights": [
+        "/tmp/io_repos/weights/eps4/epsilon-prism-v4.0-balance (policy.json + m0/model.json + m0/weights.bin, 18.8 MB unzipped, about 9.4M params)",
+        "/tmp/io_repos/weights/v4balance.zip (17,333,081 B)"
+      ],
+      "weights_in_repo": false,
+      "env": {
+        "JAVA_HOME": "/tmp/epsbridge/jdk-21.0.13.1+2 (or EPSILON_JAVA)",
+        "EPSILON_JAR": "/tmp/epsbridge/epsilon-prism-linux.jar (official jar + self-built libdjl_torch.so for Linux)",
+        "EPSILON_CACHE_DIR": "cache for extracted weights/bridge classes (default ~/.cache/ext_epsilon)",
+        "EPSILON_BRIDGE_CP": "optional precompiled bridge classes directory",
+        "EPSILON_LIVE_MODEL": "optional model dir for the live bridge test",
+        "EPSILON_STATS": "1 to print per-call bridge stats",
+        "EPSILON_KEEP_LOG": "1 to keep JVM stderr log",
+        "DJL_CACHE_DIR": "DJL libtorch cache (first run downloads/decompresses ~741 MB, about 5 min)"
+      },
+      "device": "CPU (DJL/PyTorch 2.11.0 CPU JNI in the patched jar); GPU (CUDA/ROCm) untested",
+      "latency": "avg RPC 13.43 / 11.41 ms per decision in a 2-game smoke (includes inference); JVM warm start 0.77 s, second seat 0.000 s; first launch ~5 min if DJL cache empty; smoke 1 game cold 359 s, warm games 14 s / 80 s total wall (mostly MIAI opponents/environment)",
+      "upstream": "https://github.com/eq-y/epsilon (commit 1332c80, v4 PR); prebuilt patched jar epsbridge/epsilon-prism-linux.jar",
+      "license": {
+        "code": "GPL-3.0 (Epsilon); our bridge EpsilonBridge.java is GPL-3.0-or-later and calls Epsilon API in a separate JVM process; no Epsilon source/jar/weights in repo",
+        "weights": "MIT (epsilon-prism-v4.0-balance/LICENSE)",
+        "attribution": "redistributing jar+weights+bridge requires GPL-3.0 source offer and MIT notice"
+      },
+      "status": "available (CPU, 4-player TENHOU_4P); 2-game smoke fallbacks=0, bridge live test passes",
+      "limits": "3-player (NUKI) untested; GPU requires rebuilt CUDA JNI; first run downloads/decompresses libtorch; java not on PATH"
+    },
+    "riichilm": {
+      "id": "riichilm",
+      "name": "RiichiLM Base (1M)",
+      "prefix": "l:",
+      "spec_examples": [
+        "l:/tmp/io_repos/weights/riichilm-base-1m.pt"
+      ],
+      "adapter": "tools/ext_riichilm.py",
+      "example_command": "~/.venvs/riichienv/bin/python tools/rh_table.py --agents 'l:/tmp/io_repos/weights/riichilm-base-1m.pt,x:build/miai/riichi-4p-H-2613.safetensors:H,x:build/miai/riichi-4p-H-2613.safetensors:H,x:build/miai/riichi-4p-H-2613.safetensors:H' --games 4 --seed 1 --out build/rh_table_riichilm",
+      "weights": [
+        "/tmp/io_repos/weights/riichilm-base-1m.pt (409,112,985 B, SHA256 521b374e0804fe0a251c760ece3e41bc164ca5e702dd2259c8b065e2a4a1ae1e)"
+      ],
+      "weights_in_repo": false,
+      "env": {
+        "RH_RIICHILM_PYTHON": "default /tmp/venv-riichilm/bin/python",
+        "RH_RIICHILM_REPO": "default /tmp/io_repos/RiichiLM (src on PYTHONPATH)",
+        "RH_RIICHILM_DEVICE": "auto (cuda recommended) / cpu",
+        "RH_RIICHILM_TIMEOUT": "300 s per request",
+        "RH_RIICHILM_TEMPERATURE": "0",
+        "RH_RIICHILM_TOP_P": "optional",
+        "RH_RIICHILM_SEED": "20261204",
+        "RH_RIICHILM_END_TIMEOUT": "30 s"
+      },
+      "device": "GPU strongly recommended (CUDA 4080); CPU works but ~15x slower",
+      "latency": "GPU: one full game 11.8 s, 106 decisions, mean 0.040 s / p50 0.035 / p90 0.048 / max 0.736 s, load 5.31 s. CPU (OMP=2): one game 183.7 s, 182 decisions, mean 0.847 s / p50 0.426 / p90 0.786 / max 10.257 s, load 4.53 s. vs 3xMIAI-H: 1 game seat0 2nd, 71 s total.",
+      "upstream": "https://github.com/DRAFT12138/RiichiLM (commit c74c6b0); https://huggingface.co/Draft12138/RiichiLM-Base (revision 400dd2de36467a1869f75e7c72b81356aa7cd79e)",
+      "license": {
+        "code": "Apache-2.0",
+        "weights": "CC-BY-NC-4.0 (non-commercial research only)",
+        "attribution": "credit Draft12138/RiichiLM, keep Apache-2.0 notice and CC-BY-NC-4.0 terms; no commercial use of weights"
+      },
+      "status": "available; 1-game GPU smoke unmatched=0; 12 tests (11 pass + 1 live skip by default)",
+      "limits": "shape 500k weights not downloaded; requires its own riichienv 0.4.10 in /tmp/venv-riichilm (host riichienv 0.4.11 lacks live_remaining); needs /tmp/io_repos/RiichiLM; only default 4p-red-half game mode"
+    },
+    "hongdp": {
+      "id": "hongdp",
+      "name": "hongdp LLM_Mahjong",
+      "prefix": "g:",
+      "spec_examples": [
+        "g:<path-to-checkpoint.pt>"
+      ],
+      "adapter": "tools/ext_hongdp.py (unavailable skeleton; create_agent raises HongdpUnavailableError)",
+      "example_command": "not runnable (no public weights)",
+      "weights": [
+        "none publicly available: GCS bucket private (HTTP 403), no GitHub releases, no Hugging Face weights; checkpoints are gitignored upstream"
+      ],
+      "weights_in_repo": false,
+      "env": {},
+      "device": "n/a",
+      "latency": "not measured; upstream docstring notes ~4.6 ms/decision CPU (torch+numpy+mahjong, not verified here)",
+      "upstream": "https://github.com/hongdp/LLM_Mahjong (commit 55835d4f58ef042d5e1eb7b832f0a4bc027203b7, 2027-01-01)",
+      "license": {
+        "code": "none (no LICENSE/COPYING in repository -> all rights reserved)",
+        "weights": "not obtainable",
+        "attribution": "do not redistribute source or weights; no rights granted"
+      },
+      "status": "unavailable: weights unobtainable (verified 2027-01-02); only research skeleton exists; rh_table --agents g:... fails with a clear HongdpUnavailableError",
+      "limits": "no license, no weights; 56x34+29 observation, 46/83 slots; do not import its source"
+    },
+    "riichiaudit": {
+      "id": "riichiaudit",
+      "name": "RiichiAudit offline reader",
+      "prefix": null,
+      "spec_examples": [
+        "python tools/riichiaudit_offline.py <completed-log.mjai.jsonl>"
+      ],
+      "adapter": "tools/riichiaudit_offline.py",
+      "example_command": "~/.venvs/riichienv/bin/python tools/riichiaudit_offline.py build/rh_table_x/logs/<completed>.mjai.jsonl",
+      "weights": [
+        "/tmp/io_repos/RiichiAudit/weights/our_reader.safetensors (83,233,560 B, about 20.8M params) + habit models (gitignored, not in repo)"
+      ],
+      "weights_in_repo": false,
+      "env": {
+        "RIICHIAUDIT_ROOT": "/tmp/io_repos/RiichiAudit (default in adapter)"
+      },
+      "device": "CPU",
+      "latency": "about 10-25 ms per decision point (CPU, offline)",
+      "upstream": "https://github.com/feierbuqiu/riichiaudit (commit da435ee)",
+      "license": {
+        "code": "MIT (Copyright 2026 feierbuqiu)",
+        "weights": "RiichiAudit Model Weights License (weights/LICENSE-WEIGHTS): use/copy/modify/distribute free incl. commercial, but NOT for real-time analysis of in-progress matches (host exception in section 4); redistribution must include full license text, credit source, state changes, keep sections 3-4",
+        "attribution": "credit feierbuqiu/RiichiAudit, include LICENSE and LICENSE-WEIGHTS text when redistributing"
+      },
+      "status": "available for offline analysis of COMPLETED games only; 2 completed logs verified; no live use",
+      "limits": "only accepts logs ending with MJAI end_game (unfinished logs rejected with exit 2 before model load); gives danger tiles/waits/tenpai hints, no actions; strictly forbidden for live/ongoing games/online opponents (weights license section 3)"
+    }
+  }
+}

@@ -108,6 +108,10 @@ def main():
     ap.add_argument("--out", default="build/rh_table")
     ap.add_argument("--game-mode", type=int, default=2)
     ap.add_argument("--no-log", action="store_true")
+    ap.add_argument(
+        "--per-game-seed", action="store_true",
+        help="每局新建 RiichiEnv(seed=--seed+局号)，使每局种子唯一且可追溯；"
+             "默认保持旧行为（同一个 env 连续 reset，种子流由 --seed 决定）")
     args = ap.parse_args()
 
     from riichienv import RiichiEnv
@@ -144,7 +148,12 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     random.seed(args.seed)
     np.random.seed(args.seed)
-    env = RiichiEnv(args.game_mode)
+    env = None if args.per_game_seed else RiichiEnv(args.game_mode)
+    games_path = os.path.join(args.out, "games.jsonl")
+    # 一局一行的小结果文件（不含牌谱）：供 eval_stats/ext_tournament 按局配对。
+    # 即使 --no-log 也写（只占几十字节/局）；牌谱 {gi}.jsonl 才受 --no-log 控制。
+    with open(games_path, "w"):
+        pass
 
     # (seat, spec_label) -> OurAgent，跨局复用；每局 start_kyoku 会重置状态。
     cache = {}
@@ -177,6 +186,13 @@ def main():
         seat_spec = {s: specs[(gi + s) % len(specs)] for s in range(4)}
         seat_agent = {s: get_agent(s, sp) for s, sp in seat_spec.items()
                       if sp["kind"] in ("m", "x") or sp["kind"] in EXT_MODULES}
+        if args.per_game_seed:
+            game_seed = args.seed + gi
+            random.seed(game_seed)
+            np.random.seed(game_seed)
+            env = RiichiEnv(args.game_mode, seed=game_seed)
+        else:
+            game_seed = args.seed
         obs_map = env.reset()
         log_path = os.path.join(args.out, f"{gi:04d}.jsonl")
         fed = {s: 0 for s in seat_agent}
@@ -268,6 +284,17 @@ def main():
                     f.write(json.dumps(e, ensure_ascii=False) + "\n")
         for s, sp in seat_spec.items():
             by_spec.setdefault(sp["label"], []).append((ranks[s], scores[s]))
+        with open(games_path, "a") as f:
+            f.write(json.dumps({
+                "game": gi,
+                "seed": game_seed,
+                "per_game_seed": bool(args.per_game_seed),
+                "players": [
+                    {"seat": s, "engine": seat_spec[s]["label"],
+                     "rank": int(ranks[s]), "score": int(scores[s])}
+                    for s in range(4)
+                ],
+            }, ensure_ascii=False) + "\n")
         for ag in seat_agent.values():
             if rm is not None and isinstance(ag, rm.MiaiAgent):
                 if ag.n_unmatched:
@@ -278,6 +305,34 @@ def main():
         print(f"[game {gi+1}/{args.games}] " + " ".join(
             f"seat{s}={seat_spec[s]['label']}#{ranks[s]}({scores[s]})" for s in range(4)
         ) + f" elapsed={time.time()-t0:.0f}s", flush=True)
+
+    # 外部适配器的诊断计数器（unmatched/errors/mask_empty/...）：按 label 汇总，
+    # 只放进 summary 的新字段 engines_debug，不改动既有字段。
+    COUNTERS = {
+        "unmatched": ("n_unmatched",),
+        "errors": ("n_errors",),
+        "act_fail": ("n_act_fail",),
+        "mask_empty": ("n_mask_empty",),
+        "map_fail": ("n_map_fail",),
+        "acts": ("n_act", "n_acts"),
+        "events": ("n_events",),
+        "replies": ("n_replies",),
+        "restarts": ("n_restarts",),
+        "decisions": ("n_decisions",),
+    }
+    engines_debug = {}
+    for (seat, label), ag in ext_cache.items():
+        dbg = engines_debug.setdefault(label, {})
+        for out_key, attrs in COUNTERS.items():
+            for attr in attrs:
+                val = getattr(ag, attr, None)
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    dbg[out_key] = dbg.get(out_key, 0) + val
+                    break
+    engines_debug = {k: v for k, v in engines_debug.items() if v}
+    for label, dbg in engines_debug.items():
+        print(f"[ext debug] {label} " + " ".join(f"{k}={v}" for k, v in dbg.items()),
+              flush=True)
 
     for ag in ext_cache.values():
         if hasattr(ag, "close"):
@@ -297,6 +352,8 @@ def main():
 
     summary = {"games": args.games, "seed": args.seed,
                "by_engine": {k: agg(v) for k, v in by_spec.items()}}
+    if engines_debug:
+        summary["engines_debug"] = engines_debug
     print(json.dumps(summary, ensure_ascii=False, indent=1), flush=True)
     with open(os.path.join(args.out, "summary.json"), "w") as f:
         json.dump(summary, f, ensure_ascii=False, indent=1)
