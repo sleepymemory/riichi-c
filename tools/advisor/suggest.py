@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -24,7 +25,10 @@ from tools.advisor import bridge
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SO = ROOT / "build" / "librp.so"
-DEFAULT_MODEL = ROOT / "release" / "riichi_dagger_v4.onnx"
+# 线上/复盘默认用 release 模型；可用 ADVISOR_ONNX_MODEL 临时指向其它
+# 同契约 ONNX（如人类风格特调版），便于切换前对比而不改动 release 文件。
+_ENV_MODEL = os.environ.get("ADVISOR_ONNX_MODEL")
+DEFAULT_MODEL = Path(_ENV_MODEL) if _ENV_MODEL else ROOT / "release" / "riichi_dagger_v4.onnx"
 
 
 def load_session(model: str | Path = DEFAULT_MODEL):
