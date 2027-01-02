@@ -5,6 +5,16 @@
     m:<onnx 路径>[:v3|v4]   我们的 Mortal 格式 ONNX（默认 v4）
     r:<pth 路径>            riichippo 系 ActorCritic / CQL dueling 权重
     x:<safetensors>[:bot]   MIAI / Mikiri 模型（bot 默认 B，可 A/B/C/H）
+    p:<权重路径>            PXR（适配器 tools/ext_pxr.py）
+    t:<权重路径>            TanyaoDojo LeanACNet（适配器 tools/ext_tanyao.py）
+    e:<权重/zip 路径>       Epsilon Prism（适配器 tools/ext_epsilon.py）
+    l:<权重路径>            RiichiLM（适配器 tools/ext_riichilm.py）
+    g:<权重路径>            hongdp ConvFormer（适配器 tools/ext_hongdp.py）
+
+外部适配器契约：`tools/ext_<name>.py` 提供 `create_agent(seat, spec) -> ag`；
+`ag.feed(event)` 接收与 OurAgent 相同的 MJAI 事件；`ag.act(obs, legal_actions)`
+返回 riichienv Action（失败返回 None）；可选 `end_game()`/`close()`。
+适配器自己维护模型/会话状态，不修改 rh_table 的其余分支。
 
 每局座位 s 使用 specs[(gi + s) % len(specs)]，因此 4 局一循环，
 每个引擎会坐遍东南西北。这样可以对比“同质三拷贝”之外的混合牌桌强度。
@@ -30,10 +40,25 @@ sys.path.insert(0, HERE)
 from riichienv_ours import OurAgent, make_rh_action  # noqa: E402
 
 
+KINDS = ("m", "r", "x", "p", "t", "e", "l", "g")
+EXT_MODULES = {
+    "p": "ext_pxr",
+    "t": "ext_tanyao",
+    "e": "ext_epsilon",
+    "l": "ext_riichilm",
+    "g": "ext_hongdp",
+}
+
+
 def parse_spec(s: str):
     kind, _, rest = s.partition(":")
-    if kind not in ("m", "r", "x"):
+    if kind not in KINDS:
         raise ValueError(f"未知引擎规格: {s}")
+    if kind in EXT_MODULES:
+        if not rest:
+            raise ValueError(f"缺少模型路径: {s}")
+        return {"kind": kind, "path": rest,
+                "label": f"{kind}:{os.path.basename(rest)}"}
     if kind == "x":
         parts = rest.rsplit(":", 1)
         if len(parts) == 2 and parts[1] in ("A", "B", "C", "H"):
@@ -90,6 +115,12 @@ def main():
     torch.set_num_threads(1)
 
     specs = [parse_spec(s) for s in args.agents.split(",") if s]
+    ext_mods = {}
+    for sp in specs:
+        if sp["kind"] in EXT_MODULES and sp["kind"] not in ext_mods:
+            import importlib
+            ext_mods[sp["kind"]] = importlib.import_module(EXT_MODULES[sp["kind"]])
+            print(f"[load] external adapter {EXT_MODULES[sp['kind']]}", flush=True)
     rm = None
     miai_lib = None
     miai_models = {}
@@ -117,6 +148,7 @@ def main():
 
     # (seat, spec_label) -> OurAgent，跨局复用；每局 start_kyoku 会重置状态。
     cache = {}
+    ext_cache = {}
     by_spec = {}
     total = []
     t0 = time.time()
@@ -126,6 +158,14 @@ def main():
             # A MIAI session is per-game: create a fresh one each game.
             return rm.MiaiAgent(miai_lib, miai_models[sp["label"]], seat,
                                 sp.get("bot", rm.DEFAULT_BOT))
+        if sp["kind"] in EXT_MODULES:
+            key = (seat, sp["label"])
+            ag = ext_cache.get(key)
+            if ag is None:
+                ag = ext_mods[sp["kind"]].create_agent(seat, sp)
+                ext_cache[key] = ag
+                print(f"[load] {sp['label']} seat={seat}", flush=True)
+            return ag
         key = (seat, sp["label"])
         ag = cache.get(key)
         if ag is None:
@@ -136,7 +176,7 @@ def main():
     for gi in range(args.games):
         seat_spec = {s: specs[(gi + s) % len(specs)] for s in range(4)}
         seat_agent = {s: get_agent(s, sp) for s, sp in seat_spec.items()
-                      if sp["kind"] in ("m", "x")}
+                      if sp["kind"] in ("m", "x") or sp["kind"] in EXT_MODULES}
         obs_map = env.reset()
         log_path = os.path.join(args.out, f"{gi:04d}.jsonl")
         fed = {s: 0 for s in seat_agent}
@@ -167,6 +207,14 @@ def main():
                                     print(f"[mi-ai fallback] seat={ag.seat} reply={ev} "
                                           f"legal={[str(a.action_type) for a in la]}", flush=True)
                                 act = la[0]
+                        acts[pid] = act
+                        continue
+                    if hasattr(ag, "act") and not hasattr(ag, "decide"):
+                        act = ag.act(o, la)
+                        if act is None:
+                            ag.n_unmatched = getattr(ag, "n_unmatched", 0) + 1
+                            act = next((a for a in la
+                                        if str(a.action_type).endswith("PASS")), la[0])
                         acts[pid] = act
                         continue
                     idx, q, mask, _ = ag.decide(o)
@@ -206,6 +254,12 @@ def main():
                 break
             obs_map = env.step(acts)
             step += 1
+        for ag in ext_cache.values():
+            if hasattr(ag, "end_game"):
+                try:
+                    ag.end_game()
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[ext end_game error] {type(ag).__name__}: {exc}", flush=True)
         scores = env.scores()
         ranks = env.ranks()
         if not args.no_log:
@@ -224,6 +278,13 @@ def main():
         print(f"[game {gi+1}/{args.games}] " + " ".join(
             f"seat{s}={seat_spec[s]['label']}#{ranks[s]}({scores[s]})" for s in range(4)
         ) + f" elapsed={time.time()-t0:.0f}s", flush=True)
+
+    for ag in ext_cache.values():
+        if hasattr(ag, "close"):
+            try:
+                ag.close()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[ext close error] {type(ag).__name__}: {exc}", flush=True)
 
     def agg(v):
         n = len(v)
